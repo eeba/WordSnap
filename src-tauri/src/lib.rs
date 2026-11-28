@@ -213,6 +213,8 @@ pub fn run() {
             commands::show_main,
             commands::sched_state,
             commands::sched_trigger_now,
+            commands::write_text_file,
+            commands::read_text_file,
             commands::get_version,
             commands::data_dir,
         ])

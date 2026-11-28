@@ -1,0 +1,140 @@
+// 截图遮罩：在冻结画面上做橡皮筋选区。Esc 取消，松手提交。
+// 坐标说明：窗口以「点」铺满显示器（逻辑分辨率），CSS 像素 = 点；
+// finish_capture 收到点坐标后由后端乘 scale 换算像素。
+import { api, errMsg } from "./ipc";
+
+const params = new URLSearchParams(location.search);
+const shot = params.get("shot") ?? "";
+const vw = parseFloat(params.get("w") ?? "1920");
+const vh = parseFloat(params.get("h") ?? "1080");
+const di = params.get("di") ?? "0";
+
+const style = document.createElement("style");
+style.textContent = `
+  html, body, #capture { margin:0; height:100%; overflow:hidden; background:#000; }
+  body { cursor: crosshair; user-select:none; }
+  .cap-root { position:relative; width:100%; height:100%; }
+  .cap-shot { position:absolute; inset:0; width:100%; height:100%; -webkit-user-drag:none; }
+  .cap-hint {
+    position:absolute; top:14px; left:50%; transform:translateX(-50%);
+    background:rgba(0,0,0,.65); color:#fff; font-size:12.5px; padding:5px 14px;
+    border-radius:16px; pointer-events:none; font-family:-apple-system,"PingFang SC",sans-serif;
+    transition:opacity .2s;
+  }
+  .cap-hint.hide { opacity:0; }
+  .cap-rect {
+    position:absolute; border:1.5px solid #5b52e0; pointer-events:none;
+    box-shadow:0 0 0 9999px rgba(0,0,0,.42);
+  }
+  .cap-size {
+    position:absolute; background:#5b52e0; color:#fff; font-size:11px; padding:1px 7px;
+    border-radius:4px; pointer-events:none; font-variant-numeric:tabular-nums;
+  }
+`;
+document.head.appendChild(style);
+
+const root = document.getElementById("capture")!;
+const rootEl = document.createElement("div");
+rootEl.className = "cap-root";
+const img = document.createElement("img");
+img.className = "cap-shot";
+img.draggable = false;
+if (shot) img.src = shot; // 赋属性，非 HTML 拼接
+else img.style.display = "none";
+const hint = document.createElement("div");
+hint.className = "cap-hint";
+hint.textContent = "拖动框选英文区域 · Esc 取消";
+rootEl.append(img, hint);
+root.appendChild(rootEl);
+
+let dragging = false;
+let startX = 0, startY = 0, curX = 0, curY = 0;
+let rectEl: HTMLElement | null = null;
+let sizeEl: HTMLElement | null = null;
+let submitted = false;
+
+function clamp(v: number, max: number) {
+  return Math.max(0, Math.min(max, v));
+}
+
+function drawRect() {
+  const x = clamp(Math.min(startX, curX), vw);
+  const y = clamp(Math.min(startY, curY), vh);
+  const w = clamp(Math.abs(curX - startX), vw - x);
+  const h = clamp(Math.abs(curY - startY), vh - y);
+  if (!rectEl) {
+    rectEl = document.createElement("div");
+    rectEl.className = "cap-rect";
+    sizeEl = document.createElement("div");
+    sizeEl.className = "cap-size";
+    rootEl.append(rectEl, sizeEl);
+  }
+  rectEl.style.left = `${x}px`;
+  rectEl.style.top = `${y}px`;
+  rectEl.style.width = `${w}px`;
+  rectEl.style.height = `${h}px`;
+  sizeEl!.style.left = `${x}px`;
+  sizeEl!.style.top = `${Math.max(0, y - 22)}px`;
+  sizeEl!.textContent = `${Math.round(w)} × ${Math.round(h)}`;
+  return { x, y, w, h };
+}
+
+async function cancelClose() {
+  if (submitted) return;
+  submitted = true;
+  await api.captureCancel().catch(() => undefined);
+  window.close();
+}
+
+async function submit(r: { x: number; y: number; w: number; h: number }) {
+  if (submitted) return;
+  submitted = true;
+  try {
+    await api.finishCapture(r);
+  } catch (e) {
+    const m = errMsg(e);
+    if (m.includes("选区太小")) {
+      await api.captureCancel().catch(() => undefined);
+    }
+    window.close();
+  }
+}
+
+rootEl.addEventListener("mousedown", (e) => {
+  if (e.button !== 0 || submitted) return;
+  dragging = true;
+  startX = clamp(e.clientX, vw);
+  startY = clamp(e.clientY, vh);
+  curX = startX;
+  curY = startY;
+  hint.classList.add("hide");
+});
+
+window.addEventListener("mousemove", (e) => {
+  if (!dragging) return;
+  curX = clamp(e.clientX, vw);
+  curY = clamp(e.clientY, vh);
+  drawRect();
+});
+
+window.addEventListener("mouseup", async () => {
+  if (!dragging) return;
+  dragging = false;
+  const r = drawRect();
+  if (r.w < 14 || r.h < 14) return cancelClose();
+  await submit(r);
+});
+
+window.addEventListener("keydown", async (e) => {
+  if (e.key === "Escape") await cancelClose();
+});
+
+// 画面就绪 → 通知后端真正显示窗口（避免闪白）
+if (shot) {
+  const ready = () => api.overlayReady(`capture-${di}`).catch(() => undefined);
+  img.addEventListener("load", ready);
+  img.addEventListener("error", ready);
+  if (img.complete) ready();
+} else {
+  api.overlayReady(`capture-${di}`).catch(() => undefined);
+}

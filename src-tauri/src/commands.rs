@@ -664,6 +664,18 @@ pub fn sched_trigger_now(app: AppHandle, state: State<'_, AppState>) -> AppResul
     Ok(())
 }
 
+/// 供前端保存导出文件 / 读取导入文件（路径来自系统对话框，用户明确选择）。
+#[tauri::command]
+pub fn write_text_file(path: String, content: String) -> AppResult<()> {
+    std::fs::write(PathBuf::from(&path), content)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn read_text_file(path: String) -> AppResult<String> {
+    Ok(std::fs::read_to_string(&path)?)
+}
+
 #[tauri::command]
 pub fn get_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
