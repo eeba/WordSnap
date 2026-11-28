@@ -36,23 +36,102 @@ pub fn db_path(app: &tauri::AppHandle) -> PathBuf {
     app_data_dir(app).join("wordsnap.db")
 }
 
+#[cfg(test)]
+mod shortcut_tests {
+    use super::*;
+
+    #[test]
+    fn parses_default_combo() {
+        let sc = parse_shortcut("Alt+Shift+S").unwrap();
+        assert_eq!(sc.key, Code::KeyS);
+        assert!(sc.mods.alt());
+        assert!(sc.mods.shift());
+    }
+
+    #[test]
+    fn parses_digits_and_names() {
+        assert_eq!(parse_shortcut("Cmd+1").unwrap().key, Code::Digit1);
+        assert_eq!(parse_shortcut("Ctrl+Space").unwrap().key, Code::Space);
+        assert_eq!(parse_shortcut("Alt+KeyG").unwrap().key, Code::KeyG);
+        assert_eq!(parse_shortcut("Cmd+Shift+ArrowUp").unwrap().key, Code::ArrowUp);
+        assert_eq!(parse_shortcut("Alt+F5").unwrap().key, Code::F5);
+    }
+
+    #[test]
+    fn rejects_bad_input() {
+        assert!(parse_shortcut("Alt+NotAKey").is_err());
+        assert!(parse_shortcut("Alt+Shift").is_err()); // 缺主键
+    }
+}
+
+/// 把用户侧按键名归一化为 keyboard-types 的 W3C Code 名（S→KeyS、1→Digit1…）。
+fn normalize_key(part: &str) -> String {
+    // 已是 W3C Code 名（如 KeyG、Digit1、ArrowUp）则原样透传
+    if part.parse::<Code>().is_ok() {
+        return part.to_string();
+    }
+    let lower = part.to_lowercase();
+    let chars: Vec<char> = lower.chars().collect();
+    if chars.len() == 1 {
+        let c = chars[0];
+        if c.is_ascii_alphabetic() {
+            return format!("Key{}", c.to_ascii_uppercase());
+        }
+        if c.is_ascii_digit() {
+            return format!("Digit{c}");
+        }
+    }
+    match lower.as_str() {
+        "space" => "Space".into(),
+        "enter" | "return" => "Enter".into(),
+        "esc" | "escape" => "Escape".into(),
+        "tab" => "Tab".into(),
+        "backspace" => "Backspace".into(),
+        "delete" | "del" => "Delete".into(),
+        "up" | "arrowup" => "ArrowUp".into(),
+        "down" | "arrowdown" => "ArrowDown".into(),
+        "left" | "arrowleft" => "ArrowLeft".into(),
+        "right" | "arrowright" => "ArrowRight".into(),
+        "home" => "Home".into(),
+        "end" => "End".into(),
+        "pageup" => "PageUp".into(),
+        "pagedown" => "PageDown".into(),
+        other => {
+            if let Some(n) = other.strip_prefix('f') {
+                if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) {
+                    if let Ok(num) = n.parse::<u32>() {
+                        if (1..=24).contains(&num) {
+                            return format!("F{num}");
+                        }
+                    }
+                }
+            }
+            other.to_string()
+        }
+    }
+}
+
 /// 解析快捷键字符串（"Alt+Shift+S" / "Cmd+Shift+G" …）。
 fn parse_shortcut(s: &str) -> AppResult<Shortcut> {
     let mut mods = Modifiers::empty();
-    let mut code = Code::KeyS;
+    let mut code: Option<Code> = None;
     for part in s.split('+') {
-        match part.trim().to_lowercase().as_str() {
+        let token = part.trim();
+        match token.to_lowercase().as_str() {
             "alt" | "option" | "opt" => mods |= Modifiers::ALT,
             "shift" => mods |= Modifiers::SHIFT,
             "cmd" | "command" | "meta" | "super" => mods |= Modifiers::META,
             "ctrl" | "control" => mods |= Modifiers::CONTROL,
             other => {
-                code = other
-                    .parse::<Code>()
-                    .map_err(|_| AppError::new("shortcut", format!("无法解析按键 {other}")))?;
+                let name = normalize_key(token);
+                code = Some(
+                    name.parse::<Code>()
+                        .map_err(|_| AppError::new("shortcut", format!("无法解析按键 {other}")))?,
+                );
             }
         }
     }
+    let code = code.ok_or_else(|| AppError::new("shortcut", "缺少主按键"))?;
     Ok(Shortcut::new(Some(mods), code))
 }
 

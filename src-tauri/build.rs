@@ -11,5 +11,7 @@ fn main() {
     for f in ["Foundation", "AppKit", "Vision", "CoreGraphics", "ApplicationServices"] {
         println!("cargo:rustc-link-lib=framework={f}");
     }
+    // .mm 含 C++ EH  personality（__gxx_personality_v0），须链 libc++
+    println!("cargo:rustc-link-lib=c++");
     println!("cargo:rerun-if-changed=objc/vision.mm");
 }
