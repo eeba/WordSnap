@@ -10,12 +10,12 @@ use crate::screenshot;
 use crate::settings;
 use crate::vocab;
 use crate::win;
-use base64::Engine as _;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
+#[derive(Clone)]
 pub struct OverlayCtx {
     pub shot_path: String,
     pub scale: f64,
@@ -123,13 +123,20 @@ pub async fn start_capture(app: AppHandle, state: State<'_, AppState>) -> AppRes
         scale,
         display_index: d.index,
     });
-    let bytes = std::fs::read(&path)?;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    let url = format!(
-        "capture.html?di={}&w={}&h={}&scale={}&shot=data:image/png;base64,{}",
-        d.index, d.w, d.h, d.scale, b64
-    );
+    let url = format!("capture.html?di={}&w={}&h={}&scale={}", d.index, d.w, d.h, d.scale);
     win::show_capture_overlay(&app, d.index, &url)
+}
+
+/// 遮罩拉取冻结整屏图（asset 协议 URL，避免 URL 传 base64）。
+#[tauri::command]
+pub fn overlay_shot(state: State<'_, AppState>) -> AppResult<String> {
+    let ctx = state
+        .overlay
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| AppError::new("overlay", "无进行中的截图"))?;
+    Ok(ctx.shot_path)
 }
 
 #[tauri::command]

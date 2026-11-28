@@ -112,6 +112,7 @@ export const api = {
   // 截图
   startCapture: () => invoke<void>("start_capture"),
   overlayReady: (label: string) => invoke<void>("overlay_ready", { label }),
+  overlayShot: () => invoke<string>("overlay_shot"),
   captureCancel: () => invoke<void>("capture_cancel"),
   finishCapture: (rect: { x: number; y: number; w: number; h: number }) =>
     invoke<{ ok: boolean }>("finish_capture", { rect }),

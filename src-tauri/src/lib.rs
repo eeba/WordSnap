@@ -20,7 +20,6 @@ use error::{AppError, AppResult};
 use scheduler::Scheduler;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use base64::Engine as _;
 use tauri::{Manager, RunEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
 
@@ -143,12 +142,8 @@ async fn start_capture_cmd(app: &tauri::AppHandle) -> AppResult<()> {
         scale,
         display_index: d.index,
     });
-    let bytes = std::fs::read(&path)?;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    let url = format!(
-        "capture.html?di={}&w={}&h={}&scale={}&shot=data:image/png;base64,{}",
-        d.index, d.w, d.h, d.scale, b64
-    );
+    // 冻结图经资产协议（convertFileSrc）进遮罩，不走 URL 传参
+    let url = format!("capture.html?di={}&w={}&h={}&scale={}", d.index, d.w, d.h, d.scale);
     win::show_capture_overlay(app, d.index, &url)
 }
 
@@ -181,6 +176,7 @@ pub fn run() {
             commands::update_settings,
             commands::start_capture,
             commands::overlay_ready,
+            commands::overlay_shot,
             commands::capture_cancel,
             commands::finish_capture,
             commands::retry_ocr,

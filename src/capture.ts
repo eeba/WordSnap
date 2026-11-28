@@ -1,10 +1,10 @@
 // 截图遮罩：在冻结画面上做橡皮筋选区。Esc 取消，松手提交。
 // 坐标说明：窗口以「点」铺满显示器（逻辑分辨率），CSS 像素 = 点；
 // finish_capture 收到点坐标后由后端乘 scale 换算像素。
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { api, errMsg } from "./ipc";
 
 const params = new URLSearchParams(location.search);
-const shot = params.get("shot") ?? "";
 const vw = parseFloat(params.get("w") ?? "1920");
 const vh = parseFloat(params.get("h") ?? "1080");
 const di = params.get("di") ?? "0";
@@ -39,8 +39,17 @@ rootEl.className = "cap-root";
 const img = document.createElement("img");
 img.className = "cap-shot";
 img.draggable = false;
-if (shot) img.src = shot; // 赋属性，非 HTML 拼接
-else img.style.display = "none";
+img.style.display = "none";
+const ready = () => api.overlayReady(`capture-${di}`).catch(() => undefined);
+// 冻结图路径走 overlay_shot 命令 + asset 协议，不经 URL 传大参
+api.overlayShot().then((p) => {
+  img.style.display = "";
+  img.src = convertFileSrc(p);
+  const onLoad = () => ready();
+  img.addEventListener("load", onLoad, { once: true });
+  img.addEventListener("error", onLoad, { once: true });
+  if (img.complete) ready();
+}).catch(ready); // 拿不到图也要显示遮罩（黑屏可取消）
 const hint = document.createElement("div");
 hint.className = "cap-hint";
 hint.textContent = "拖动框选英文区域 · Esc 取消";
@@ -128,13 +137,3 @@ window.addEventListener("mouseup", async () => {
 window.addEventListener("keydown", async (e) => {
   if (e.key === "Escape") await cancelClose();
 });
-
-// 画面就绪 → 通知后端真正显示窗口（避免闪白）
-if (shot) {
-  const ready = () => api.overlayReady(`capture-${di}`).catch(() => undefined);
-  img.addEventListener("load", ready);
-  img.addEventListener("error", ready);
-  if (img.complete) ready();
-} else {
-  api.overlayReady(`capture-${di}`).catch(() => undefined);
-}
