@@ -11,6 +11,7 @@ extern "C" {
     fn vs_mouse_display() -> c_int;
     fn vs_any_fullscreen(own_pid: c_long) -> bool;
     fn vs_show_no_activate(win: *mut c_void);
+    #[allow(dead_code)]
     fn vs_hide_window(win: *mut c_void);
     fn vs_ocr_png(path: *const c_char, with_chinese: c_int) -> *mut c_char;
     fn vs_ocr_rgba(
@@ -64,6 +65,7 @@ pub fn show_no_activate(ns_win: *mut c_void) {
     unsafe { vs_show_no_activate(ns_win) }
 }
 
+#[allow(dead_code)]
 pub fn hide_window(ns_win: *mut c_void) {
     unsafe { vs_hide_window(ns_win) }
 }

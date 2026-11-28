@@ -1,6 +1,6 @@
 //! 定时调度：唤醒循环 + 提醒判定 + 可持久化状态（重启恢复）。
 use crate::db::{now_ts, Db};
-use crate::{native, review, settings};
+use crate::{native, settings};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
 
@@ -163,13 +163,13 @@ impl Scheduler {
         }
         // 复用/新建提醒窗口，query 携带数量
         let url = format!("reminder.html?due={due}&fresh={fresh}&t={}", now_ts());
-        match crate::win::show_popup(&self.app, "reminder", &url) {
+        match crate::win::show_popup(&self.app, "reminder", &url, 360.0, 170.0) {
             Ok(()) => {
                 let _ = tauri_plugin_notification::NotificationExt::notification(&self.app)
                     .builder()
                     .title("WordSnap 复习提醒")
                     .body(format!("{due} 个单词到期待复习"))
-                    .sound_name("Glass")
+                    .sound("Glass")
                     .show();
                 log::info!("复习提醒已弹出: due={due} fresh={fresh}");
             }

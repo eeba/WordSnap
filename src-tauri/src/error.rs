@@ -39,6 +39,16 @@ impl From<String> for AppError {
         AppError::new("err", e)
     }
 }
+impl From<csv::Error> for AppError {
+    fn from(e: csv::Error) -> Self {
+        AppError::new("csv", e.to_string())
+    }
+}
+impl<T> From<csv::IntoInnerError<T>> for AppError {
+    fn from(e: csv::IntoInnerError<T>) -> Self {
+        AppError::new("csv", e.to_string())
+    }
+}
 impl From<image::ImageError> for AppError {
     fn from(e: image::ImageError) -> Self {
         AppError::new("image", e.to_string())

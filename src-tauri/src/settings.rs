@@ -1,6 +1,6 @@
 //! 配置管理：SQLite app_settings，带内存缓存与默认值。
 use crate::db::{now_ts, Db};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 /// 强类型设置（缺省值在 serde 上声明）。
@@ -80,16 +80,15 @@ impl Settings {
 use chrono::Timelike;
 
 pub fn load(db: &Db) -> Settings {
-    let raw: Vec<(String, String)> = {
-        let conn = db.0.lock().unwrap();
-        match conn.prepare("SELECT key, value FROM app_settings") {
-            Ok(mut stmt) => stmt
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-                .map(|it| it.filter_map(|x| x.ok()).collect())
-                .unwrap_or_default(),
-            Err(_) => Vec::new(),
-        }
+    let conn = db.0.lock().unwrap();
+    let raw: Vec<(String, String)> = match conn.prepare("SELECT key, value FROM app_settings") {
+        Ok(mut stmt) => stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map(|it| it.filter_map(|x| x.ok()).collect())
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
     };
+    drop(conn);
     let mut map = serde_json::Map::new();
     for (k, v) in raw {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&v) {

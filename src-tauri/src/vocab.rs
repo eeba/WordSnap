@@ -442,25 +442,6 @@ pub fn export_csv(db: &Db) -> AppResult<String> {
     String::from_utf8(bytes).map_err(|e| AppError::new("csv", e.to_string()))
 }
 
-#[derive(Debug, Deserialize)]
-pub struct CsvRow {
-    pub word: String,
-    #[serde(default)]
-    pub phonetic: String,
-    #[serde(default)]
-    pub translation: String,
-    #[serde(default)]
-    pub definition: String,
-    #[serde(default)]
-    pub pos: String,
-    #[serde(default)]
-    pub example_en: String,
-    #[serde(default)]
-    pub example_cn: String,
-    #[serde(default)]
-    pub status: Option<String>,
-}
-
 pub fn import_csv(db: &Db, csv_text: &str) -> AppResult<Value> {
     let mut rdr = csv::ReaderBuilder::new()
         .flexible(true)

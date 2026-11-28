@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use tauri::{Manager, RunEvent};
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
 
 pub fn app_data_dir(app: &tauri::AppHandle) -> PathBuf {
     let dir = app
@@ -62,7 +62,20 @@ pub fn rebind_shortcut(app: &tauri::AppHandle, sc: &str) -> AppResult<()> {
     // 先注销旧的全部（忽略错误），再注册新的
     let _ = gs.unregister_all();
     let shortcut = parse_shortcut(sc)?;
-    gs.on_shortcut(shortcut).map_err(|e| {
+    let sc_c = shortcut;
+    let app_c = app.clone();
+    gs.on_shortcut(sc_c, move |_app, _s, ev| {
+        use tauri_plugin_global_shortcut::ShortcutState;
+        if ev.state() == ShortcutState::Pressed {
+            let app = app_c.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = start_capture_cmd(&app).await {
+                    log::warn!("快捷键截图失败: {e}");
+                }
+            });
+        }
+    })
+    .map_err(|e| {
         AppError::new("shortcut", format!("快捷键 {sc} 注册失败（可能与其他应用冲突）: {e}"))
     })?;
     log::info!("全局快捷键已注册: {sc}");
@@ -238,14 +251,10 @@ pub fn run() {
 
             // 开机启动同步（与设置一致）
             {
-                use tauri_plugin_autostart::{ManagerExt, MacosLauncher};
+                use tauri_plugin_autostart::ManagerExt;
                 let m = handle.autolaunch();
                 let want = s.autostart;
-                let _ = if want {
-                    m.enable_with_args(vec!["--hidden".into()])
-                } else {
-                    m.disable()
-                };
+                let _ = if want { m.enable() } else { m.disable() };
             }
 
             // 复习调度器
@@ -281,7 +290,7 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("构建 WordSnap 失败")
-        .run(|app, event| match event {
+        .run(|_app, event| match event {
             RunEvent::ExitRequested { .. } => {}
             _ => {}
         });
@@ -294,7 +303,7 @@ fn request_notification_permission(app: &tauri::AppHandle) {
 
 /// 词典路径：打包资源 → 开发目录 → 数据目录缓存。
 fn resolve_dict(app: &tauri::AppHandle) -> PathBuf {
-    if let Ok(p) = app.path().resource_resolve("resources/ecdict.db".into()) {
+    if let Ok(p) = app.path().resource_dir().map(|d| d.join("resources/ecdict.db")) {
         if p.exists() {
             return p;
         }

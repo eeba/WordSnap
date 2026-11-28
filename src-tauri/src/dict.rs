@@ -45,8 +45,8 @@ pub fn lemma_from_exchange(ex: &str) -> Option<String> {
     None
 }
 
-fn s_opt(v: Option<String>) -> String {
-    v.unwrap_or_default()
+fn s_opt(v: Option<Option<String>>) -> String {
+    v.flatten().unwrap_or_default()
 }
 
 /// 从本地词库查询，返回 (entry, exchange)。

@@ -25,7 +25,7 @@ pub fn freeze_display(display_index: usize, out_dir: &PathBuf) -> AppResult<(Str
         ));
     }
     let img = image::open(&path).map_err(|e| AppError::new("screenshot", e.to_string()))?;
-    let (w, h) = img.dimensions();
+    let (w, h) = (img.width(), img.height());
     // 从 displays 拿缩放：像素/点
     let scale = crate::native::displays_json()
         .parse::<serde_json::Value>()
@@ -36,7 +36,7 @@ pub fn freeze_display(display_index: usize, out_dir: &PathBuf) -> AppResult<(Str
                 .and_then(|d| d.get("scale"))
                 .and_then(|s| s.as_f64())
         })
-        .unwrap_or(if w > 1920 * 1.4 { 2.0 } else { 1.0 });
+        .unwrap_or(if (w as f64) > 1920.0 * 1.4 { 2.0 } else { 1.0 });
     let _ = h;
     Ok((path.to_string_lossy().into_owned(), scale))
 }
@@ -56,7 +56,7 @@ pub fn crop_to_png(
     let (px, py) = ((x * scale).round().max(0.0) as u32, (y * scale).round().max(0.0) as u32);
     let pw = ((w * scale).round() as u32).max(1);
     let ph = ((h * scale).round() as u32).max(1);
-    let (iw, ih) = img.dimensions();
+    let (iw, ih) = (img.width(), img.height());
     let px = px.min(iw.saturating_sub(1));
     let py = py.min(ih.saturating_sub(1));
     let pw = pw.min(iw - px).max(1);
@@ -71,10 +71,3 @@ pub fn crop_to_png(
     Ok((out.to_string_lossy().into_owned(), rgba))
 }
 
-/// 直接把 RGBA 编码为 PNG 字节（供识别预览用，不落盘）。
-pub fn rgba_to_png_bytes(img: &RgbaImage) -> AppResult<Vec<u8>> {
-    let mut buf = std::io::Cursor::new(Vec::new());
-    img.write_to(&mut buf, ImageFormat::Png)
-        .map_err(|e| AppError::new("png", e.to_string()))?;
-    Ok(buf.into_inner())
-}

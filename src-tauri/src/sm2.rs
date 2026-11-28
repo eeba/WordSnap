@@ -18,6 +18,7 @@ pub struct CardState {
 
 impl CardState {
     /// 新收录单词：10 分钟后首次复习
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new_word() -> Self {
         CardState { reps: 0, lapses: 0, ease: 2.5, interval_min: 10.0 }
     }

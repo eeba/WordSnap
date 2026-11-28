@@ -63,7 +63,6 @@ pub fn show_capture_overlay(app: &AppHandle, index: usize, url: &str) -> AppResu
         .skip_taskbar(true)
         .resizable(false)
         .shadow(false)
-        .focus(true)
         .position(d.x, d.y)
         .inner_size(d.w, d.h)
         .visible(false)
