@@ -1,0 +1,52 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "WordSnap",
+  "version": "1.0.0",
+  "identifier": "app.wordsnap.desktop",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "macOSPrivateApi": true,
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "WordSnap",
+        "url": "index.html",
+        "width": 1120,
+        "height": 740,
+        "minWidth": 920,
+        "minHeight": 600,
+        "center": true,
+        "resizable": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "visible": false,
+        "backgroundColor": "#0f1115"
+      }
+    ],
+    "security": {
+      "csp": null,
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["$APPDATA/captures/**"]
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg"],
+    "category": "public.app-category.education",
+    "resources": ["resources/ecdict.db"],
+    "icon": ["icons/icon.icns", "icons/icon.png", "icons/32x32.png", "icons/128x128.png"],
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    },
+    "shortDescription": "智能英语单词捕获与复习"
+  },
+  "plugins": {}
+}

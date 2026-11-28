@@ -1,0 +1,308 @@
+//! WordSnap 应用装配：窗口事件、托盘、快捷键、调度器、命令注册。
+mod commands;
+mod db;
+mod dict;
+mod error;
+mod extract;
+mod native;
+mod review;
+mod scheduler;
+mod screenshot;
+mod settings;
+mod sm2;
+mod vocab;
+mod win;
+
+use commands::AppState;
+use db::Db;
+use dict::Ecdict;
+use error::{AppError, AppResult};
+use scheduler::Scheduler;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use base64::Engine as _;
+use tauri::{Manager, RunEvent};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+
+pub fn app_data_dir(app: &tauri::AppHandle) -> PathBuf {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| dirs::home_dir().unwrap_or_default().join(".wordsnap"));
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+pub fn db_path(app: &tauri::AppHandle) -> PathBuf {
+    app_data_dir(app).join("wordsnap.db")
+}
+
+/// 解析快捷键字符串（"Alt+Shift+S" / "Cmd+Shift+G" …）。
+fn parse_shortcut(s: &str) -> AppResult<Shortcut> {
+    let mut mods = Modifiers::empty();
+    let mut code = Code::KeyS;
+    for part in s.split('+') {
+        match part.trim().to_lowercase().as_str() {
+            "alt" | "option" | "opt" => mods |= Modifiers::ALT,
+            "shift" => mods |= Modifiers::SHIFT,
+            "cmd" | "command" | "meta" | "super" => mods |= Modifiers::META,
+            "ctrl" | "control" => mods |= Modifiers::CONTROL,
+            other => {
+                code = other
+                    .parse::<Code>()
+                    .map_err(|_| AppError::new("shortcut", format!("无法解析按键 {other}")))?;
+            }
+        }
+    }
+    Ok(Shortcut::new(Some(mods), code))
+}
+
+pub fn rebind_shortcut(app: &tauri::AppHandle, sc: &str) -> AppResult<()> {
+    let gs = app.global_shortcut();
+    // 先注销旧的全部（忽略错误），再注册新的
+    let _ = gs.unregister_all();
+    let shortcut = parse_shortcut(sc)?;
+    gs.on_shortcut(shortcut).map_err(|e| {
+        AppError::new("shortcut", format!("快捷键 {sc} 注册失败（可能与其他应用冲突）: {e}"))
+    })?;
+    log::info!("全局快捷键已注册: {sc}");
+    Ok(())
+}
+
+fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::TrayIconBuilder;
+    let i_capture = MenuItem::with_id(app, "capture", "捕获单词  ⌥⇧S", true, None::<&str>)?;
+    let i_review = MenuItem::with_id(app, "review", "开始复习", true, None::<&str>)?;
+    let i_open = MenuItem::with_id(app, "open", "打开 WordSnap", true, None::<&str>)?;
+    let i_quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&i_capture, &i_review, &i_open, &i_quit])?;
+    TrayIconBuilder::new()
+        .menu(&menu)
+        .tooltip("WordSnap")
+        .on_menu_event(|app, ev| match ev.id.as_ref() {
+            "capture" => {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = start_capture_cmd(&app).await {
+                        log::warn!("托盘截图失败: {e}");
+                    }
+                });
+            }
+            "review" => {
+                let _ = win::open_review(app);
+                let _ = tauri::Emitter::emit(app, "review-open", ());
+            }
+            "open" => win::show_main(app),
+            "quit" => {
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .build(app)?;
+    Ok(())
+}
+
+/// 托盘/命令共用的截图入口。
+async fn start_capture_cmd(app: &tauri::AppHandle) -> AppResult<()> {
+    let state = app.state::<AppState>();
+    if !native::have_screen_capture() {
+        native::request_screen_capture();
+        return Err(AppError::new("no-permission", "需要屏幕录制权限"));
+    }
+    if state.overlay.lock().unwrap().is_some() {
+        return Ok(());
+    }
+    let idx = native::mouse_display();
+    let ds = win::displays();
+    let d = ds
+        .into_iter()
+        .nth(idx)
+        .ok_or_else(|| AppError::new("display", "未找到显示器"))?;
+    let dir = state.shots_dir.clone();
+    let (path, scale) = tauri::async_runtime::spawn_blocking(move || {
+        screenshot::freeze_display(idx, &dir)
+    })
+    .await
+    .map_err(|e| AppError::new("join", e.to_string()))??;
+    *state.overlay.lock().unwrap() = Some(commands::OverlayCtx {
+        shot_path: path.clone(),
+        scale,
+        display_index: d.index,
+    });
+    let bytes = std::fs::read(&path)?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let url = format!(
+        "capture.html?di={}&w={}&h={}&scale={}&shot=data:image/png;base64,{}",
+        d.index, d.w, d.h, d.scale, b64
+    );
+    win::show_capture_overlay(app, d.index, &url)
+}
+
+pub fn run() {
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("info,wordsnap_lib=info"),
+    )
+    .format_timestamp_secs()
+    .init();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            win::show_main(app); // 二次启动 → 唤起主窗口
+        }))
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--hidden"]),
+        ))
+        .invoke_handler(tauri::generate_handler![
+            commands::check_permissions,
+            commands::request_screen_capture,
+            commands::request_accessibility,
+            commands::get_displays,
+            commands::get_settings,
+            commands::update_settings,
+            commands::start_capture,
+            commands::overlay_ready,
+            commands::capture_cancel,
+            commands::finish_capture,
+            commands::retry_ocr,
+            commands::lookup_word,
+            commands::save_word,
+            commands::batch_save,
+            commands::update_dict_entry,
+            commands::word_exists,
+            commands::list_words,
+            commands::get_word,
+            commands::edit_word,
+            commands::delete_words,
+            commands::set_status_many,
+            commands::manual_add,
+            commands::export_csv,
+            commands::import_csv,
+            commands::backup_db,
+            commands::restore_db,
+            commands::home_stats,
+            commands::learning_stats,
+            commands::due_words,
+            commands::answer_word,
+            commands::review_summary,
+            commands::reminder_snooze,
+            commands::reminder_pause_today,
+            commands::reminder_start_review,
+            commands::popup_ready,
+            commands::card_ready,
+            commands::close_window,
+            commands::show_main,
+            commands::sched_state,
+            commands::sched_trigger_now,
+            commands::get_version,
+            commands::data_dir,
+        ])
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let data = app_data_dir(&handle);
+            let db = Arc::new(Db::open(&data.join("wordsnap.db"))?);
+            let dict_path = resolve_dict(&handle);
+            let ec = Arc::new(Ecdict::open(&dict_path)?);
+            let captures_dir = data.join("captures");
+            let shots_dir = data.join("shots");
+            std::fs::create_dir_all(&captures_dir)?;
+            std::fs::create_dir_all(&shots_dir)?;
+            // 启动清理残留冻结图
+            if let Ok(rd) = std::fs::read_dir(&shots_dir) {
+                for e in rd.flatten() {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+            app.manage(AppState {
+                db: db.clone(),
+                ec: ec.clone(),
+                captures_dir,
+                shots_dir,
+                sched_wake: Arc::new(tokio::sync::Notify::new()),
+                overlay: Mutex::new(None),
+            });
+
+            build_tray(&handle)?;
+
+            // 全局快捷键
+            let s = settings::load(&db);
+            if let Err(e) = rebind_shortcut(&handle, &s.shortcut) {
+                log::error!("快捷键注册失败: {e}（到设置页更换）");
+            }
+
+            // 开机启动同步（与设置一致）
+            {
+                use tauri_plugin_autostart::{ManagerExt, MacosLauncher};
+                let m = handle.autolaunch();
+                let want = s.autostart;
+                let _ = if want {
+                    m.enable_with_args(vec!["--hidden".into()])
+                } else {
+                    m.disable()
+                };
+            }
+
+            // 复习调度器
+            Scheduler {
+                app: handle.clone(),
+                db: db.clone(),
+                wake: handle.state::<AppState>().sched_wake.clone(),
+            }
+            .spawn();
+
+            // 权限状态
+            if !native::have_screen_capture() {
+                log::warn!("缺少屏幕录制权限，首次截图时会引导授权");
+            }
+
+            // 非首次运行且 --hidden 或后台模式 → 不显示主窗口
+            let hidden = std::env::args().any(|a| a == "--hidden");
+            if !hidden {
+                win::show_main(&handle);
+                request_notification_permission(&handle);
+            }
+            log::info!("WordSnap {} 启动完成", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // 主窗口关闭 → 隐藏进托盘；其他窗口直接销毁
+                if window.label() == "main" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("构建 WordSnap 失败")
+        .run(|app, event| match event {
+            RunEvent::ExitRequested { .. } => {}
+            _ => {}
+        });
+}
+
+fn request_notification_permission(app: &tauri::AppHandle) {
+    use tauri_plugin_notification::NotificationExt;
+    let _ = app.notification().request_permission();
+}
+
+/// 词典路径：打包资源 → 开发目录 → 数据目录缓存。
+fn resolve_dict(app: &tauri::AppHandle) -> PathBuf {
+    if let Ok(p) = app.path().resource_resolve("resources/ecdict.db".into()) {
+        if p.exists() {
+            return p;
+        }
+    }
+    // 开发模式
+    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/ecdict.db");
+    if dev.exists() {
+        return dev;
+    }
+    app_data_dir(app).join("ecdict.db")
+}

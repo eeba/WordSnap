@@ -1,0 +1,678 @@
+//! Tauri 命令层：前端与后端的唯一接口。
+use crate::db::Db;
+use crate::dict::{self, DictEntry};
+use crate::error::{AppError, AppResult};
+use crate::extract;
+use crate::native;
+use crate::review;
+use crate::scheduler::{self, SchedState};
+use crate::screenshot;
+use crate::settings;
+use crate::vocab;
+use crate::win;
+use base64::Engine as _;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+
+pub struct OverlayCtx {
+    pub shot_path: String,
+    pub scale: f64,
+    pub display_index: usize,
+}
+
+pub struct AppState {
+    pub db: Arc<Db>,
+    pub ec: Arc<dict::Ecdict>,
+    pub captures_dir: PathBuf,
+    pub shots_dir: PathBuf,
+    pub sched_wake: Arc<tokio::sync::Notify>,
+    pub overlay: Mutex<Option<OverlayCtx>>,
+}
+
+// ---------------- 权限 / 系统 ----------------
+
+#[tauri::command]
+pub fn check_permissions(Value {
+    json!({
+        "screenCapture": native::have_screen_capture(),
+        "accessibility": native::is_trusted_ax(),
+    })
+}
+
+#[tauri::command]
+pub fn request_screen_capture() {
+    native::request_screen_capture();
+}
+
+#[tauri::command]
+pub fn request_accessibility() {
+    native::prompt_trusted_ax();
+}
+
+#[tauri::command]
+pub fn get_displays(Value {
+    Value::Array(
+        win::displays()
+            .iter()
+            .map(|d| {
+                json!({
+                    "id": d.id, "index": d.index, "x": d.x, "y": d.y,
+                    "w": d.w, "h": d.h, "scale": d.scale,
+                    "pxW": d.px_w, "pxH": d.px_h
+                })
+            })
+            .collect(),
+    )
+}
+
+// ---------------- 设置 ----------------
+
+#[tauri::command]
+pub fn get_settings(Value {
+    serde_json::to_value(settings::load(&state.db)).unwrap_or(json!({}))
+}
+
+#[tauri::command]
+pub async fn update_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    patch: Value,
+) -> AppResult<Value> {
+    let shortcut = patch.get("shortcut").and_then(Value::as_str).map(String::from);
+    let s = settings::update(&state.db, patch.clone())?;
+    if let Some(sc) = shortcut {
+        crate::rebind_shortcut(&app, &sc)?;
+    }
+    if let Some(v) = patch.get("autostart").and_then(Value::as_bool) {
+        use tauri_plugin_autostart::ManagerExt;
+        let m = app.autolaunch();
+        let r = if v {
+            m.enable_with_args(vec!["--hidden".into()])
+        } else {
+            m.disable()
+        };
+        log::info!("开机启动 {v}: {r:?}");
+    }
+    state.sched_wake.notify_one();
+    Ok(serde_json::to_value(s).unwrap_or(json!({})))
+}
+
+// ---------------- 截图 / OCR ----------------
+
+#[tauri::command]
+pub async fn start_capture(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    if state.overlay.lock().unwrap().is_some() {
+        return Ok(()); // 已在截图流程中
+    }
+    if !native::have_screen_capture() {
+        native::request_screen_capture();
+        return Err(AppError::new("no-permission", "需要「屏幕录制」权限后重试"));
+    }
+    let idx = native::mouse_display();
+    let ds = win::displays();
+    let d = ds
+        .into_iter()
+        .nth(idx)
+        .ok_or_else(|| AppError::new("display", "未找到显示器"))?;
+    let (path, scale) = {
+        let dir = state.shots_dir.clone();
+        tauri::async_runtime::spawn_blocking(move || screenshot::freeze_display(idx, &dir))
+            .await
+            .map_err(|e| AppError::new("join", e.to_string()))??
+    };
+    *state.overlay.lock().unwrap() = Some(OverlayCtx {
+        shot_path: path.clone(),
+        scale,
+        display_index: d.index,
+    });
+    let bytes = std::fs::read(&path)?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let url = format!(
+        "capture.html?di={}&w={}&h={}&scale={}&shot=data:image/png;base64,{}",
+        d.index, d.w, d.h, d.scale, b64
+    );
+    win::show_capture_overlay(&app, d.index, &url)
+}
+
+#[tauri::command]
+pub async fn overlay_ready(app: AppHandle, label: String) -> AppResult<()> {
+    win::reveal_overlay(&app, &label)
+}
+
+#[tauri::command]
+pub async fn capture_cancel(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    let ctx = state.overlay.lock().unwrap().take();
+    if let Some(c) = ctx {
+        let _ = std::fs::remove_file(&c.shot_path);
+    }
+    if let Some(w) = app.get_webview_window("capture") {
+        let _ = w.close();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn finish_capture(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    rect: Value,
+) -> AppResult<Value> {
+    let ctx = state.overlay.lock().unwrap().take();
+    let Some(ctx) = ctx else {
+        return Err(AppError::new("state", "截图上下文丢失，请重试"));
+    };
+    if let Some(w) = app.get_webview_window("capture") {
+        let _ = w.close();
+    }
+    let x = rect.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+    let y = rect.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+    let w = rect.get("w").and_then(Value::as_f64).unwrap_or(0.0);
+    let h = rect.get("h").and_then(Value::as_f64).unwrap_or(0.0);
+    if w < 12.0 || h < 12.0 {
+        let _ = std::fs::remove_file(&ctx.shot_path);
+        return Err(AppError::new("empty-selection", "选区太小"));
+    }
+    let db = state.db.clone();
+    let ec = state.ec.clone();
+    let dir = state.captures_dir.clone();
+    let shot = ctx.shot_path.clone();
+    let scale = ctx.scale;
+    let (path, rgba) = tauri::async_runtime::spawn_blocking(move || {
+        screenshot::crop_to_png(&shot, x, y, w, h, scale, &dir)
+    })
+    .await
+    .map_err(|e| AppError::new("join", e.to_string()))??;
+
+    // OCR
+    let s = settings::load(&db);
+    let rgba2 = rgba.clone();
+    let with_cn = s.ocr_with_chinese;
+    let v = tauri::async_runtime::spawn_blocking(move || -> Result<Value, String> {
+        native::ocr_rgba(rgba2.as_raw().clone(), rgba2.width() as i32, rgba2.height() as i32, (rgba2.width() * 4) as i32, with_cn)
+    })
+    .await
+    .map_err(|e| AppError::new("join", e.to_string()))??;
+    if let Some(err) = v.get("error").and_then(Value::as_str) {
+        return Err(AppError::new("ocr", err));
+    }
+    let lines: Vec<String> = v
+        .get("lines")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|l| l.get("text").and_then(Value::as_str))
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    let text = lines.join("\n");
+    let cands = extract::extract_words(&lines, &ec, false);
+    let words: Vec<Value> = cands
+        .iter()
+        .map(|c| json!({ "raw": c.raw, "lemma": c.lemma, "known": c.known, "count": c.count }))
+        .collect();
+    log::info!("OCR 完成: {} 行, {} 个候选词", lines.len(), words.len());
+
+    // 保存截图与缩略图
+    let final_shot = dir.join(format!("src-{}.png", uuid::Uuid::new_v4()));
+    std::fs::rename(&path, &final_shot)?;
+    let thumb_path = dir.join(format!("thumb-{}.png", uuid::Uuid::new_v4()));
+    {
+        let small = image::imageops::thumbnail(&rgba, 640, 400);
+        image::DynamicImage::ImageRgba8(small).save(&thumb_path)?;
+    }
+
+    // 打开卡片窗口并推送数据
+    win::show_card(&app)?;
+    let payload = json!({
+        "text": text,
+        "words": words,
+        "screenshot": final_shot.to_string_lossy(),
+        "thumb": thumb_path.to_string_lossy(),
+    });
+    let app2 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        // 等卡片页加载并注册监听
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        let _ = app2.emit("card-data", &payload);
+    });
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
+pub async fn retry_ocr(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    screenshot_path: String,
+) -> AppResult<Value> {
+    let db = state.db.clone();
+    let ec = state.ec.clone();
+    let s = settings::load(&db);
+    let with_cn = s.ocr_with_chinese;
+    let v = tauri::async_runtime::spawn_blocking(move || -> Result<Value, String> {
+        native::ocr_png(&screenshot_path, with_cn)
+    })
+    .await
+    .map_err(|e| AppError::new("join", e.to_string()))??;
+    if let Some(err) = v.get("error").and_then(Value::as_str) {
+        return Err(AppError::new("ocr", err));
+    }
+    let lines: Vec<String> = v
+        .get("lines")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|l| l.get("text").and_then(Value::as_str))
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    let cands = extract::extract_words(&lines, &ec, false);
+    let _ = app;
+    Ok(json!({
+        "text": lines.join("\n"),
+        "words": cands.iter().map(|c| json!({
+            "raw": c.raw, "lemma": c.lemma, "known": c.known, "count": c.count
+        })).collect::<Vec<_>>(),
+        "screenshot": screenshot_path,
+        "thumb": screenshot_path,
+    }))
+}
+
+// ---------------- 词典 / 卡片 ----------------
+
+#[tauri::command]
+pub async fn lookup_word(state: State<'_, AppState>, word: String) -> AppResult<DictEntry> {
+    let db = state.db.clone();
+    let ec = state.ec.clone();
+    let online = settings::load(&db).dict_online_fallback;
+    Ok(dict::lookup(&db, &ec, &word, online).await)
+}
+
+#[tauri::command]
+pub async fn save_word(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    word: String,
+    lemma: String,
+    entry: DictEntry,
+    screenshot: String,
+    context: String,
+) -> AppResult<Value> {
+    if entry.source == "manual" {
+        dict::save_manual(&state.db, &entry)?;
+    } else if entry.source != "none" {
+        dict::cache_put(&state.db, &entry);
+    }
+    let (id, fresh) = {
+        let conn = state.db.0.lock().unwrap();
+        vocab::add_word(&conn, &word, &lemma, &entry, &screenshot, &context)?
+    };
+    if fresh {
+        let _ = app.emit("word-added", json!({ "word": word }));
+    }
+    state.sched_wake.notify_one();
+    Ok(json!({ "id": id, "fresh": fresh }))
+}
+
+#[tauri::command]
+pub async fn batch_save(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    items: Vec<Value>,
+    screenshot: String,
+    context: String,
+) -> AppResult<Value> {
+    let online = settings::load(&state.db).dict_online_fallback;
+    let mut ids = Vec::new();
+    let mut fresh_count = 0i64;
+    for it in &items {
+        let Some(word) = it.get("word").and_then(Value::as_str) else { continue };
+        let lemma = it
+            .get("lemma")
+            .and_then(Value::as_str)
+            .unwrap_or(word)
+            .to_string();
+        let mut entry: DictEntry = it
+            .get("entry")
+            .and_then(|e| serde_json::from_value(e.clone()).ok())
+            .unwrap_or_default();
+        entry.word = word.to_lowercase();
+        if entry.source == "none" && online {
+            if let Some(e) = dict::lookup_online(word).await {
+                entry = e;
+            }
+        }
+        if entry.source != "none" {
+            dict::cache_put(&state.db, &entry);
+        }
+        let (id, fresh) = {
+            let conn = state.db.0.lock().unwrap();
+            vocab::add_word(&conn, word, &lemma, &entry, &screenshot, &context)?
+        };
+        ids.push(id);
+        if fresh {
+            fresh_count += 1;
+        }
+    }
+    if fresh_count > 0 {
+        let _ = app.emit("word-added", json!({ "count": fresh_count }));
+    }
+    state.sched_wake.notify_one();
+    Ok(json!({ "ids": ids, "fresh": fresh_count }))
+}
+
+#[tauri::command]
+pub fn update_dict_entry(AppResult<()> {
+    dict::save_manual(&state.db, &entry)?;
+    if let Some(w) = vocab::get_word_by_text(&state.db, &entry.word)? {
+        let conn = state.db.0.lock().unwrap();
+        vocab::sync_card_fields(&conn, w.id, &entry)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn word_exists(AppResult<Option<Value>> {
+    match vocab::get_word_by_text(&state.db, &word)? {
+        Some(w) => Ok(Some(serde_json::to_value(w)?)),
+        None => Ok(None),
+    }
+}
+
+// ---------------- 单词库 ----------------
+
+#[tauri::command]
+pub fn list_words(AppResult<Value> {
+    let p: vocab::WordListParams = serde_json::from_value(params).unwrap_or_default();
+    let (words, total) = vocab::list_words(&state.db, &p)?;
+    Ok(json!({ "words": words, "total": total }))
+}
+
+#[tauri::command]
+pub fn get_word(AppResult<Value> {
+    let w = vocab::get_word(&state.db, id)?;
+    let sources = vocab::sources_of(&state.db, id)?;
+    Ok(json!({
+        "word": w,
+        "sources": sources.iter().map(|(s, c, t)| json!({
+            "screenshot": s, "context": c, "createdAt": t
+        })).collect::<Vec<_>>()
+    }))
+}
+
+#[tauri::command]
+pub fn edit_word(AppResult<Value> {
+    let e: vocab::WordEdit =
+        serde_json::from_value(edit).map_err(|e| AppError::new("bad-edit", e.to_string()))?;
+    let w = vocab::update_word(&state.db, id, &e)?;
+    Ok(serde_json::to_value(w)?)
+}
+
+#[tauri::command]
+pub fn delete_words(AppResult<usize> {
+    vocab::delete_words(&state.db, &ids)
+}
+
+#[tauri::command]
+pub fn set_status_many(AppResult<usize> {
+    vocab::set_status_many(&state.db, &ids, status)
+}
+
+#[tauri::command]
+pub async fn manual_add(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    word: String,
+    translation: String,
+) -> AppResult<Value> {
+    let lower = word.trim().to_lowercase();
+    if lower.is_empty() || !lower.chars().all(|c| c.is_ascii_alphabetic() || c == '\'') {
+        return Err(AppError::new("bad-word", "请输入有效英文单词"));
+    }
+    let online = settings::load(&state.db).dict_online_fallback;
+    // 查词典补充
+    let mut entry = dict::lookup(&state.db, &state.ec, &lower, online).await;
+    if entry.translation.is_empty() && !translation.trim().is_empty() {
+        entry.translation = translation.trim().to_string();
+        entry.source = "manual".into();
+    }
+    if entry.source == "manual" {
+        dict::save_manual(&state.db, &entry)?;
+    } else if entry.source != "none" {
+        dict::cache_put(&state.db, &entry);
+    }
+    let lemma = dict::lemmatize(&state.ec, &lower).0;
+    let (id, fresh) = {
+        let conn = state.db.0.lock().unwrap();
+        vocab::add_word(&conn, &lower, &lemma, &entry, "", "")?
+    };
+    if fresh {
+        let _ = app.emit("word-added", json!({ "word": lower }));
+    }
+    state.sched_wake.notify_one();
+    Ok(json!({ "id": id, "fresh": fresh }))
+}
+
+// ---------------- CSV / 备份 ----------------
+
+#[tauri::command]
+pub fn export_csv(AppResult<String> {
+    vocab::export_csv(&state.db)
+}
+
+#[tauri::command]
+pub fn import_csv(AppResult<Value> {
+    let r = vocab::import_csv(&state.db, &content)?;
+    state.sched_wake.notify_one();
+    Ok(r)
+}
+
+#[tauri::command]
+pub fn backup_db(AppResult<()> {
+    let _ = app;
+    let conn = state.db.0.lock().unwrap();
+    let dst = rusqlite::Connection::open(&dest)
+        .map_err(|e| AppError::new("backup", e.to_string()))?;
+    let mut bf = rusqlite::backup::Backup::new(&conn, dst)
+        .map_err(|e| AppError::new("backup", e.to_string()))?;
+    bf.run_to_completion(16, std::time::Duration::from_millis(50), None)
+        .map_err(|e| AppError::new("backup", e.to_string()))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn restore_db(AppResult<()> {
+    let probe = rusqlite::Connection::open_with_flags(
+        &src_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|_| AppError::new("restore", "文件无法打开"))?;
+    let ok: bool = probe
+        .query_row(
+            "SELECT COUNT(*)>0 FROM sqlite_master WHERE name='words'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+    if !ok {
+        return Err(AppError::new("restore", "不是 WordSnap 备份文件"));
+    }
+    drop(probe);
+    let src = rusqlite::Connection::open_with_flags(
+        &src_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|e| AppError::new("restore", e.to_string()))?;
+    let conn = state.db.0.lock().unwrap();
+    let mut bf = rusqlite::backup::Backup::new(&src, &*conn)
+        .map_err(|e| AppError::new("restore", e.to_string()))?;
+    bf.run_to_completion(16, std::time::Duration::from_millis(50), None)
+        .map_err(|e| AppError::new("restore", e.to_string()))?;
+    Ok(())
+}
+
+// ---------------- 统计 ----------------
+
+#[tauri::command]
+pub fn home_stats(AppResult<Value> {
+    let s = vocab::home_stats(&state.db)?;
+    let recent = vocab::list_words(
+        &state.db,
+        &vocab::WordListParams {
+            search: None,
+            status: None,
+            sort: Some("created".into()),
+            desc: Some(true),
+            offset: Some(0),
+            limit: Some(8),
+        },
+    )?
+    .0;
+    Ok(json!({ "stats": s, "recent": recent }))
+}
+
+#[tauri::command]
+pub fn learning_stats(AppResult<Value> {
+    let trend = vocab::trend(&state.db, days.unwrap_or(30))?;
+    let streak = vocab::streak(&state.db)?;
+    let totals = vocab::home_stats(&state.db)?;
+    Ok(json!({ "trend": trend, "streak": streak, "totals": totals }))
+}
+
+// ---------------- 复习 ----------------
+
+#[tauri::command]
+pub fn due_words(AppResult<Vec<vocab::Word>> {
+    let n = limit.unwrap_or(10).clamp(1, 50);
+    review::due_words(&state.db, n)
+}
+
+#[tauri::command]
+pub async fn answer_word(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    word_id: i64,
+    quality: u8,
+) -> AppResult<Value> {
+    let s = review::record_answer(&state.db, word_id, quality)?;
+    let summary = review::summary(&state.db)?;
+    let _ = app.emit("review-progress", &summary);
+    state.sched_wake.notify_one();
+    Ok(serde_json::to_value(s)?)
+}
+
+#[tauri::command]
+pub fn review_summary(AppResult<Value> {
+    Ok(serde_json::to_value(review::summary(&state.db)?)?)
+}
+
+// ---------------- 提醒窗口动作 ----------------
+
+#[tauri::command]
+pub fn reminder_snooze(AppResult<()> {
+    let mut st = scheduler::load_state(&state.db);
+    st.snooze_count = (st.snooze_count + 1).min(3);
+    let interval = settings::load(&state.db).reminder_interval_min;
+    st.next_at = crate::db::now_ts() + interval.min(60) * 60;
+    scheduler::save_state(&state.db, &st);
+    win::close_label(&app, "reminder");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reminder_pause_today(AppResult<()> {
+    let local = chrono::Local::now();
+    let tonight = local
+        .date_naive()
+        .and_hms_opt(23, 59, 0)
+        .unwrap()
+        .and_local_timezone(chrono::Local)
+        .single()
+        .map(|d| d.timestamp())
+        .unwrap_or_else(|| crate::db::now_ts() + 8 * 3600);
+    let mut st = scheduler::load_state(&state.db);
+    st.paused_until = tonight;
+    scheduler::save_state(&state.db, &st);
+    win::close_label(&app, "reminder");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reminder_start_review(AppResult<()> {
+    win::close_label(&app, "reminder");
+    win::open_review(&app)?;
+    state.sched_wake.notify_one();
+    let _ = app.emit("review-open", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn popup_ready(AppResult<()> {
+    win::popup_ready(&app, &label)
+}
+
+// ---------------- 卡片 ----------------
+
+#[tauri::command]
+pub fn card_ready(AppResult<()> {
+    win::card_show(&app)
+}
+
+// ---------------- 杂项 ----------------
+
+#[tauri::command]
+pub fn close_window(w: WebviewWindow) {
+    let _ = w.close();
+}
+
+#[tauri::command]
+pub fn show_main(app: AppHandle) {
+    win::show_main(&app);
+}
+
+#[tauri::command]
+pub fn sched_state(Value {
+    serde_json::to_value(scheduler::load_state(&state.db)).unwrap_or(json!({}))
+}
+
+/// 立即弹一次复习提醒（设置页「立即测试」用）。
+#[tauri::command]
+pub fn sched_trigger_now(AppResult<()> {
+    let cnt = review::due_words(&state.db, 500).map(|v| v.len() as i64).unwrap_or(0);
+    if cnt == 0 {
+        return Err(AppError::new("nothing", "当前没有到期的复习单词"));
+    }
+    let s = settings::load(&state.db);
+    let fresh = {
+        let conn = state.db.0.lock().unwrap();
+        conn.query_row(
+            "SELECT COUNT(*) FROM words WHERE status = 0 AND due_at <= ?1",
+            rusqlite::params![crate::db::now_ts()],
+            |r| r.get(0),
+        )
+        .unwrap_or(0)
+    };
+    scheduler::Scheduler {
+        app: app.clone(),
+        db: state.db.clone(),
+        wake: state.sched_wake.clone(),
+    }
+    .fire(cnt, fresh, s.auto_open_review);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_version(String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+pub fn data_dir(String {
+    crate::app_data_dir(&app).to_string_lossy().into_owned()
+}
+
+/// 占位防 unused 警告（SchedState 类型供命令签名扩展）。
+pub fn _sched_state_type(_: SchedState) {}

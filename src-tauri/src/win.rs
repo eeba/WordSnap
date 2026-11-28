@@ -1,0 +1,197 @@
+//! 窗口管理：截图遮罩（覆盖鼠标所在显示器）、单词卡片、非激活提醒弹窗、复习窗口。
+use crate::error::{AppError, AppResult};
+use crate::native;
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+
+#[derive(Clone, Copy)]
+pub struct DisplayInfo {
+    pub id: u32,
+    pub index: usize,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub scale: f64,
+    pub px_w: u32,
+    pub px_h: u32,
+}
+
+pub fn displays() -> Vec<DisplayInfo> {
+    let v: serde_json::Value = native::displays_json()
+        .parse()
+        .unwrap_or(serde_json::Value::Array(vec![]));
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|d| {
+                    Some(DisplayInfo {
+                        id: d.get("id")?.as_u64()? as u32,
+                        index: d.get("index")?.as_u64()? as usize,
+                        x: d.get("x")?.as_f64()?,
+                        y: d.get("y")?.as_f64()?,
+                        w: d.get("w")?.as_f64()?,
+                        h: d.get("h")?.as_f64()?,
+                        scale: d.get("scale")?.as_f64()?,
+                        px_w: d.get("pxW")?.as_u64()? as u32,
+                        px_h: d.get("pxH")?.as_u64()? as u32,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn mac_ns_window(w: &tauri::WebviewWindow) -> *mut std::os::raw::c_void {
+    w.ns_window().unwrap_or(std::ptr::null_mut())
+}
+
+/// 在指定显示器创建截图遮罩窗口（先隐藏，前端图片就绪后 reveal）。
+pub fn show_capture_overlay(app: &AppHandle, index: usize, url: &str) -> AppResult<()> {
+    let ds = displays();
+    let d = ds
+        .into_iter()
+        .nth(index)
+        .ok_or_else(|| AppError::new("display", "显示器不存在"))?;
+    let label = format!("capture-{index}");
+    if let Some(w) = app.get_webview_window(&label) {
+        let _ = w.close(); // 重建，避免旧状态
+    }
+    WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .shadow(false)
+        .focus(true)
+        .position(d.x, d.y)
+        .inner_size(d.w, d.h)
+        .visible(false)
+        .build()
+        .map_err(|e| AppError::new("win", e.to_string()))?;
+    Ok(())
+}
+
+/// 前端背景图加载完成后调用：显示遮罩并置顶（接收 Esc 键）。
+pub fn reveal_overlay(app: &AppHandle, label: &str) -> AppResult<()> {
+    let w = app
+        .get_webview_window(label)
+        .ok_or_else(|| AppError::new("win", "遮罩窗口不存在"))?;
+    w.show().map_err(|e| AppError::new("win", e.to_string()))?;
+    native::show_no_activate(mac_ns_window(&w));
+    let _ = w.set_focus();
+    Ok(())
+}
+
+pub fn close_label(app: &AppHandle, label: &str) {
+    if let Some(w) = app.get_webview_window(label) {
+        let _ = w.close();
+    }
+}
+
+/// 单词卡片窗口（非激活显示，不打断用户当前输入）。
+pub fn show_card(app: &AppHandle) -> AppResult<()> {
+    let (main_disp, _m_idx) = {
+        let ds = displays();
+        let mi = native::mouse_display().min(ds.len().saturating_sub(1));
+        (ds.get(mi).copied(), mi)
+    };
+    let (dw, dh, ox, oy) = main_disp.map(|d| (d.w, d.h, d.x, d.y)).unwrap_or((1440.0, 900.0, 0.0, 0.0));
+    let cw = 480.0f64;
+    let chh = 640.0f64;
+    let (cx, cy) = if dw - cw > 600.0 {
+        (ox + dw - cw - 48.0, oy + (dh - chh) / 2.0)
+    } else {
+        (ox + (dw - cw) / 2.0, oy + (dh - chh) / 2.0)
+    };
+
+    if let Some(w) = app.get_webview_window("card") {
+        let _ = w.close();
+    }
+    let win = WebviewWindowBuilder::new(app, "card", WebviewUrl::App("card.html".into()))
+        .title("单词卡片")
+        .decorations(false)
+        .transparent(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .inner_size(cw, chh)
+        .position(cx, cy)
+        .visible(false)
+        .build()
+        .map_err(|e| AppError::new("win", e.to_string()))?;
+    let _ = win;
+    Ok(())
+}
+
+/// 通用非激活弹窗（reminder）。每次重建以携带新 query。
+pub fn show_popup(app: &AppHandle, label: &str, url: &str, w: f64, h: f64) -> AppResult<()> {
+    close_label(app, label);
+    let ds = displays();
+    let d = ds.get(native::mouse_display().min(ds.len().saturating_sub(1))).cloned();
+    let (dw, dh, ox, oy) = d.map(|d| (d.w, d.h, d.x, d.y)).unwrap_or((1440.0, 900.0, 0.0, 0.0));
+    let x = ox + dw - w - 28.0;
+    let y = oy + dh - h - 64.0;
+    let win = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
+        .title("WordSnap")
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .shadow(false)
+        .inner_size(w, h)
+        .position(x, y)
+        .visible(false)
+        .build()
+        .map_err(|e| AppError::new("win", e.to_string()))?;
+    let _ = win;
+    Ok(())
+}
+
+/// 弹窗内容就绪后显示（不激活 app）。
+pub fn popup_ready(app: &AppHandle, label: &str) -> AppResult<()> {
+    let w = app
+        .get_webview_window(label)
+        .ok_or_else(|| AppError::new("win", "窗口不存在"))?;
+    w.show().map_err(|e| AppError::new("win", e.to_string()))?;
+    native::show_no_activate(mac_ns_window(&w));
+    Ok(())
+}
+
+/// 卡片内容就绪后显示（不激活 app）。
+pub fn card_show(app: &AppHandle) -> AppResult<()> {
+    popup_ready(app, "card")
+}
+
+/// 打开（或唤醒）复习窗口。
+pub fn open_review(app: &AppHandle) -> AppResult<()> {
+    if let Some(w) = app.get_webview_window("review") {
+        let _ = w.show();
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    WebviewWindowBuilder::new(app, "review", WebviewUrl::App("review.html".into()))
+        .title("复习")
+        .decorations(true)
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(true)
+        .inner_size(560.0, 660.0)
+        .center()
+        .visible(true)
+        .build()
+        .map_err(|e| AppError::new("win", e.to_string()))?;
+    Ok(())
+}
+
+/// 显示主窗口（托盘/二次启动）。
+pub fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
