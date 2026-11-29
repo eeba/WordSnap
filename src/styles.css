@@ -72,6 +72,7 @@ html, body {
 }
 
 #app { height: 100%; }
+#review { height: 100%; }
 
 ::-webkit-scrollbar { width: 9px; height: 9px; }
 ::-webkit-scrollbar-thumb {

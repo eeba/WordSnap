@@ -8,7 +8,7 @@ import ReviewFlow from "../components/ReviewFlow.vue";
       <div class="title" style="font-size:21px;font-weight:700;letter-spacing:-.02em">复习</div>
       <div class="spacer" />
       <span class="faint" style="font-size:12px;-webkit-app-region:no-drag">
-        独立复习窗口：菜单或提醒弹窗中打开
+        空格显示释义 · 1 / 2 / 3 评分
       </span>
     </div>
     <div style="flex:1;min-height:0;display:flex">

@@ -101,7 +101,9 @@ onMounted(() => window.addEventListener("keydown", key));
     <div v-if="loading" class="rf-empty faint">加载到期单词…</div>
 
     <div v-else-if="done" class="rf-empty">
-      <div style="font-size:34px;margin-bottom:10px">🎉</div>
+      <div style="margin-bottom:12px;color:var(--accent)">
+        <svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.9"/></svg>
+      </div>
       <div style="font-weight:600;font-size:16px">
         {{ answeredCount ? "本轮完成" : "当前没有到期单词" }}
       </div>
@@ -128,7 +130,9 @@ onMounted(() => window.addEventListener("keydown", key));
         <div class="rf-word">{{ current.word }}</div>
         <div class="rf-meta">
           <span>{{ current.phonetic }}</span>
-          <button class="btn ghost sm" @click.stop="speak(current.word)">🔊</button>
+          <button class="btn ghost sm" @click.stop="speak(current.word)" title="朗读">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+          </button>
         </div>
 
         <Transition name="fade">
@@ -141,7 +145,9 @@ onMounted(() => window.addEventListener("keydown", key));
             </div>
             <div v-if="current.exampleEn" class="rf-example">
               {{ current.exampleEn }}
-              <button class="btn ghost sm" style="padding:0 5px" @click.stop="speak(current.exampleEn)">🔊</button>
+              <button class="btn ghost sm" style="padding:0 5px" @click.stop="speak(current.exampleEn)" title="朗读">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+              </button>
               <div class="sub" style="font-size:12px">{{ current.exampleCn }}</div>
             </div>
           </div>
@@ -166,7 +172,7 @@ onMounted(() => window.addEventListener("keydown", key));
 </template>
 
 <style scoped>
-.rf { display: flex; flex-direction: column; height: 100%; padding: 18px 22px 20px; }
+.rf { display: flex; flex-direction: column; height: 100%; flex: 1; min-width: 0; padding: 18px 22px 20px; }
 .rf-progress { height: 3px; border-radius: 2px; background: var(--bg-sunken); overflow: hidden; }
 .rf-progress-bar { height: 100%; background: var(--accent); transition: width 0.3s ease; }
 .rf-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }

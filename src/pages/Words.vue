@@ -267,7 +267,7 @@ const convert = convertFileSrc;
       <div class="word-main" style="flex:1" @dblclick.stop="openDetail(w)">
         <div class="w">{{ w.word }}
           <span class="faint" style="font-weight:400;font-size:12px">{{ w.phonetic }}</span>
-          <button class="btn ghost sm" style="padding:0 4px;font-size:11px" @click.stop="speak(w.word)" title="朗读">🔊</button>
+          <button class="btn ghost sm" style="padding:0 4px;font-size:11px" @click.stop="speak(w.word)" title="朗读"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg></button>
         </div>
         <div class="t">{{ firstTrans(w.translation) }}</div>
       </div>
@@ -284,11 +284,11 @@ const convert = convertFileSrc;
         <div class="row" style="margin-bottom:10px">
           <div style="font-size:22px;font-weight:700;letter-spacing:-.02em">{{ detail.word }}</div>
           <span class="faint" style="font-size:14px">{{ detail.phonetic }}</span>
-          <button class="btn ghost sm" @click="speak(detail.word)">🔊</button>
+          <button class="btn ghost sm" @click="speak(detail.word)" title="朗读"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg></button>
           <div class="spacer" />
           <span class="badge" :class="'s' + detail.status">{{ ["待学习", "学习中", "已掌握"][detail.status] }}</span>
           <button class="btn sm" @click="editing = !editing">{{ editing ? "取消" : "编辑" }}</button>
-          <button class="btn ghost sm" @click="detail = null">✕</button>
+          <button class="btn ghost sm" @click="detail = null">关闭</button>
         </div>
         <div class="row faint" style="font-size:11.5px;margin-bottom:12px">
           <span>出现 {{ detail.occurrenceCount }} 次</span><span>·</span>
@@ -304,7 +304,7 @@ const convert = convertFileSrc;
             <div style="white-space:pre-wrap;user-select:text" class="sub">{{ detail.definition }}</div></div>
           <div class="field" v-if="detail.exampleEn"><label>例句</label>
             <div style="user-select:text">{{ detail.exampleEn }}
-              <button class="btn ghost sm" style="padding:0 5px" @click="speak(detail.exampleEn)">🔊</button></div>
+              <button class="btn ghost sm" style="padding:0 5px" @click="speak(detail.exampleEn)" title="朗读"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg></button></div>
             <div class="sub" style="font-size:12px;user-select:text">{{ detail.exampleCn }}</div></div>
         </template>
         <template v-else>

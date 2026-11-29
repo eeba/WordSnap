@@ -193,7 +193,10 @@ function hhmmToMin(v: string): number {
     <div class="setting-row" v-if="perms">
       <div style="flex:1"><div class="s-label">运行状态</div>
         <div class="s-desc">屏幕录制 {{ perms.screenCapture ? "已授权" : "未授权" }} · 辅助功能 {{ perms.accessibility ? "已授权" : "未授权" }}</div></div>
-      <span v-if="perms.screenCapture && perms.accessibility" style="color:var(--green)">✓ 就绪</span>
+      <span v-if="perms.screenCapture && perms.accessibility" style="color:var(--green);display:inline-flex;align-items:center;gap:4px">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 12.5 5 5 10-11"/></svg>
+        就绪
+      </span>
     </div>
 
     <!-- 快捷键 -->

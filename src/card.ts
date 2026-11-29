@@ -280,8 +280,7 @@ function detailEl(it: Item) {
   ph.className = "ph";
   ph.textContent = e.phonetic;
   hw.appendChild(ph);
-  const say = mkBtn("🔊", "btn sm ghost", () => speak(e.word));
-  hw.appendChild(say);
+  hw.appendChild(mkSpeakBtn(e.word));
   wrap.appendChild(hw);
   if (e.translation) {
     const tr = document.createElement("div");
@@ -301,8 +300,8 @@ function detailEl(it: Item) {
     const ex = document.createElement("div");
     ex.className = "ex";
     ex.textContent = e.exampleEn + (e.exampleCn ? "\n" + e.exampleCn : "");
-    const b = mkBtn("🔊", "btn sm ghost", () => speak(e.exampleEn));
-    b.style.cssText = "margin-left:4px";
+    const b = mkSpeakBtn(e.exampleEn);
+    b.style.marginLeft = "4px";
     ex.appendChild(b);
     wrap.appendChild(ex);
   }
@@ -357,6 +356,31 @@ function mkBtn(text: string, cls: string, fn: () => void): HTMLButtonElement {
   b.className = cls;
   b.textContent = text;
   b.onclick = fn;
+  return b;
+}
+
+/** 朗读按钮（扬声器图标，SVG 而非 emoji）。 */
+function mkSpeakBtn(target: string): HTMLButtonElement {
+  const b = document.createElement("button");
+  b.className = "btn sm ghost";
+  b.title = "朗读";
+  b.style.cssText = "display:inline-flex;align-items:center;padding:2px 6px";
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "13");
+  svg.setAttribute("height", "13");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.8");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  for (const d of ["M11 5 6 9H2v6h4l5 4V5Z", "M15.5 8.5a5 5 0 0 1 0 7"]) {
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", d);
+    svg.appendChild(path);
+  }
+  b.appendChild(svg);
+  b.onclick = () => speak(target);
   return b;
 }
 
