@@ -4,7 +4,7 @@ import ReviewFlow from "../components/ReviewFlow.vue";
 
 <template>
   <div class="page" style="padding:0;display:flex;flex-direction:column">
-    <div class="topbar" style="padding:0">
+    <div class="topbar" style="padding:0 34px">
       <div class="title" style="font-size:21px;font-weight:700;letter-spacing:-.02em">复习</div>
       <div class="spacer" />
       <span class="faint" style="font-size:12px;-webkit-app-region:no-drag">
