@@ -4,10 +4,8 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { api, errMsg } from "./ipc";
 
-const params = new URLSearchParams(location.search);
-const vw = parseFloat(params.get("w") ?? "1920");
-const vh = parseFloat(params.get("h") ?? "1080");
-const di = params.get("di") ?? "0";
+// 几何参数经 overlay_info 命令获取（生产自定义协议会把 URL 查询并入路径，
+// 带 ?di=.. 的 WebviewUrl 反而 404），因此页面本身不带参数。
 
 const style = document.createElement("style");
 style.textContent = `
@@ -40,16 +38,32 @@ const img = document.createElement("img");
 img.className = "cap-shot";
 img.draggable = false;
 img.style.display = "none";
-const ready = () => api.overlayReady(`capture-${di}`).catch(() => undefined);
-// 冻结图路径走 overlay_shot 命令 + asset 协议，不经 URL 传大参
-api.overlayShot().then((p) => {
-  img.style.display = "";
-  img.src = convertFileSrc(p);
-  const onLoad = () => ready();
-  img.addEventListener("load", onLoad, { once: true });
-  img.addEventListener("error", onLoad, { once: true });
-  if (img.complete) ready();
-}).catch(ready); // 拿不到图也要显示遮罩（黑屏可取消）
+
+let vw = 1920, vh = 1080, di = "0";
+let readyFired = false;
+const ready = () => {
+  if (readyFired) return;
+  readyFired = true;
+  api.overlayReady(`capture-${di}`).catch(() => undefined);
+};
+(async () => {
+  try {
+    const info = await api.overlayInfo();
+    vw = info.w; vh = info.h; di = String(info.di);
+  } catch {
+    /* 用默认值 */
+  }
+  try {
+    const p = await api.overlayShot();
+    img.style.display = "";
+    img.src = convertFileSrc(p);
+    img.addEventListener("load", ready, { once: true });
+    img.addEventListener("error", ready, { once: true });
+    if (img.complete) ready();
+  } catch {
+    ready(); // 拿不到图也要显示遮罩（黑屏可取消）
+  }
+})();
 const hint = document.createElement("div");
 hint.className = "cap-hint";
 hint.textContent = "拖动框选英文区域 · Esc 取消";

@@ -35,7 +35,7 @@ Tauri 2 桌面应用：Rust 后端（含 ObjC++ Vision 桥）+ Vue 3 前端（�
 4. 遮罩内橡皮筋选区（点坐标），松手 → `finish_capture(rect)`；后端按 `px = pt × backingScale` 裁剪出词块 PNG（存 `captures/`）
 5. Vision OCR（`VNRecognizeTextRequest`，语言 en[(+zh-Hans)]，通过 `objc/vision.mm` FFI 进 Rust）
 6. `extract.rs`：切词 → 词典（ECDICT exchange 反查原形 → 后缀规则 running→run）→ 得到 `raw/lemma/known/count`
-7. 词块图 + 候选词发给卡片窗口（`emit("card-data")`），用户确认后 `save_word` / `batch_save`
+7. 词块图 + 候选词写入 `pending_card` 状态，卡片窗口启动后经 `card_consume` 拉取（无 emit 竞态），用户确认后 `save_word` / `batch_save`
 8. 去重：`word UNIQUE COLLATE NOCASE`，命中则 `occurrence_count+1`、追加 `word_sources`，**不动** ease/reps/due
 
 ## 窗口模型

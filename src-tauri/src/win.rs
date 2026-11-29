@@ -71,14 +71,32 @@ pub fn show_capture_overlay(app: &AppHandle, index: usize, url: &str) -> AppResu
     Ok(())
 }
 
+/// 主线程执行闭包（AppKit 要求）。
+fn on_main<F: FnOnce() + Send + 'static>(app: &AppHandle, f: F) {
+    let a = app.clone();
+    if let Err(e) = app.run_on_main_thread(move || {
+        let _ = &a;
+        f()
+    }) {
+        log::warn!("主线程派发失败: {e}");
+    }
+}
+
 /// 前端背景图加载完成后调用：显示遮罩并置顶（接收 Esc 键）。
 pub fn reveal_overlay(app: &AppHandle, label: &str) -> AppResult<()> {
     let w = app
         .get_webview_window(label)
         .ok_or_else(|| AppError::new("win", "遮罩窗口不存在"))?;
     w.show().map_err(|e| AppError::new("win", e.to_string()))?;
-    native::show_no_activate(mac_ns_window(&w));
-    let _ = w.set_focus();
+    let a = app.clone();
+    let l = label.to_string();
+    on_main(app, move || {
+        if let Some(w) = a.get_webview_window(&l) {
+            native::show_no_activate(mac_ns_window(&w));
+            let _ = w.set_focus();
+        }
+        log::info!("遮罩已显示: {l}");
+    });
     Ok(())
 }
 
@@ -90,6 +108,20 @@ pub fn close_label(app: &AppHandle, label: &str) {
 
 /// 单词卡片窗口（非激活显示，不打断用户当前输入）。
 pub fn show_card(app: &AppHandle) -> AppResult<()> {
+    // 已有卡片窗口 → 复用：通知页面重新拉取 pending 数据并置顶显示。
+    // （close 是异步的，同名窗口存在时立即 build 会失败）
+    if let Some(w) = app.get_webview_window("card") {
+        use tauri::Emitter;
+        let _ = w.emit("card-refresh", ());
+        let a = app.clone();
+        on_main(app, move || {
+            if let Some(w) = a.get_webview_window("card") {
+                let _ = w.show();
+                native::show_no_activate(mac_ns_window(&w));
+            }
+        });
+        return Ok(());
+    }
     let (main_disp, _m_idx) = {
         let ds = displays();
         let mi = native::mouse_display().min(ds.len().saturating_sub(1));
@@ -104,10 +136,7 @@ pub fn show_card(app: &AppHandle) -> AppResult<()> {
         (ox + (dw - cw) / 2.0, oy + (dh - chh) / 2.0)
     };
 
-    if let Some(w) = app.get_webview_window("card") {
-        let _ = w.close();
-    }
-    let win = WebviewWindowBuilder::new(app, "card", WebviewUrl::App("card.html".into()))
+    WebviewWindowBuilder::new(app, "card", WebviewUrl::App("card.html".into()))
         .title("单词卡片")
         .decorations(false)
         .transparent(false)
@@ -119,19 +148,25 @@ pub fn show_card(app: &AppHandle) -> AppResult<()> {
         .visible(false)
         .build()
         .map_err(|e| AppError::new("win", e.to_string()))?;
-    let _ = win;
     Ok(())
 }
 
-/// 通用非激活弹窗（reminder）。每次重建以携带新 query。
+/// 通用非激活弹窗（reminder）。
+/// 已存在 → 复用窗口并经 `popup-data` 事件下发新参数（close 异步，立即重建同名窗口会失败）；
+/// 不存在 → 按 url 新建。
 pub fn show_popup(app: &AppHandle, label: &str, url: &str, w: f64, h: f64) -> AppResult<()> {
-    close_label(app, label);
+    use tauri::Emitter;
+    if let Some(existing) = app.get_webview_window(label) {
+        let payload = url.split_once('?').map(|(_, q)| q.to_string()).unwrap_or_default();
+        let _ = existing.emit("popup-ready", &payload);
+        return Ok(());
+    }
     let ds = displays();
     let d = ds.get(native::mouse_display().min(ds.len().saturating_sub(1))).cloned();
     let (dw, dh, ox, oy) = d.map(|d| (d.w, d.h, d.x, d.y)).unwrap_or((1440.0, 900.0, 0.0, 0.0));
     let x = ox + dw - w - 28.0;
     let y = oy + dh - h - 64.0;
-    let win = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
+    WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
         .title("WordSnap")
         .decorations(false)
         .transparent(true)
@@ -144,7 +179,6 @@ pub fn show_popup(app: &AppHandle, label: &str, url: &str, w: f64, h: f64) -> Ap
         .visible(false)
         .build()
         .map_err(|e| AppError::new("win", e.to_string()))?;
-    let _ = win;
     Ok(())
 }
 
@@ -154,7 +188,13 @@ pub fn popup_ready(app: &AppHandle, label: &str) -> AppResult<()> {
         .get_webview_window(label)
         .ok_or_else(|| AppError::new("win", "窗口不存在"))?;
     w.show().map_err(|e| AppError::new("win", e.to_string()))?;
-    native::show_no_activate(mac_ns_window(&w));
+    let a = app.clone();
+    let l = label.to_string();
+    on_main(app, move || {
+        if let Some(w) = a.get_webview_window(&l) {
+            native::show_no_activate(mac_ns_window(&w));
+        }
+    });
     Ok(())
 }
 

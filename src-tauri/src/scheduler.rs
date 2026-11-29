@@ -92,11 +92,19 @@ impl Scheduler {
                     save_state(&self.db, &st2);
                 }
                 Action::Remind { due, fresh } => {
+                    // 升级：连续推迟 ≥2 次后，下一次提醒直接打开复习窗口
+                    let escalated = st.snooze_count >= 2;
                     let mut st2 = st.clone();
                     st2.next_at = compute_next(&st2, s.reminder_interval_min, now);
                     st2.last_shown = now;
+                    if escalated {
+                        st2.snooze_count = 0;
+                    }
                     save_state(&self.db, &st2);
-                    self.fire(due, fresh, s.auto_open_review);
+                    if escalated {
+                        log::info!("连续推迟已达 2 次，升级：直接打开复习窗口");
+                    }
+                    self.fire(due, fresh, s.auto_open_review || escalated);
                 }
             }
         }

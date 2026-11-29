@@ -554,3 +554,120 @@ pub fn apply_card_state(conn: &Connection, id: i64, s: &CardState, now: i64) -> 
     )?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::review;
+
+    fn test_db() -> Db {
+        let dir = tempfile::tempdir().unwrap();
+        // keep dir alive via leaked path for the duration of the test process scope
+        let path = dir.path().join("t.db");
+        std::mem::forget(dir);
+        Db::open(&path).unwrap()
+    }
+
+    fn entry(w: &str) -> DictEntry {
+        DictEntry { word: w.into(), translation: "测试释义".into(), source: "local".into(), ..Default::default() }
+    }
+
+    fn count_words(db: &Db) -> i64 {
+        db.0.lock().unwrap().query_row("SELECT COUNT(*) FROM words", [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn add_and_dedupe_increments_without_reset() {
+        let db = test_db();
+        let (id1, fresh1) = {
+            let conn = db.0.lock().unwrap();
+            add_word(&conn, "Running", "run", &entry("run"), "/s/1.png", "ctx1").unwrap()
+        };
+        assert!(fresh1);
+        // 复习推进一次
+        review::record_answer(&db, id1, 2).unwrap();
+        let before = get_word_by_text(&db, "running").unwrap().unwrap();
+        assert_eq!(before.reps, 1);
+
+        // 大小写不同也应命中同一条（NOCASE）
+        let conn = db.0.lock().unwrap();
+        let (id2, fresh2) = add_word(&conn, "RUNNING", "run", &entry("run"), "/s/2.png", "ctx2").unwrap();
+        drop(conn);
+        assert!(!fresh2);
+        assert_eq!(id1, id2);
+        assert_eq!(count_words(&db), 1);
+
+        let after = get_word_by_text(&db, "running").unwrap().unwrap();
+        assert_eq!(after.occurrence_count, before.occurrence_count + 1);
+        assert_eq!(after.reps, before.reps, "复习进度绝不能被重置");
+        assert_eq!(after.due_at, before.due_at);
+        assert_eq!(after.source_count, 2);
+    }
+
+    #[test]
+    fn rejects_bad_words() {
+        let db = test_db();
+        let conn = db.0.lock().unwrap();
+        assert!(add_word(&conn, "123", "123", &entry("x"), "", "").is_err());
+        assert!(add_word(&conn, " ", "", &entry("x"), "", "").is_err());
+        assert!(add_word(&conn, "it's", "it's", &entry("x"), "", "").is_ok()); // 撇号允许
+    }
+
+    #[test]
+    fn due_words_and_answer_flow() {
+        let db = test_db();
+        let conn = db.0.lock().unwrap();
+        let (id, _) = add_word(&conn, "serendipity", "serendipity", &entry("serendipity"), "", "").unwrap();
+        drop(conn);
+        // 新词 10 分钟后才到期 → 现在不出现
+        assert!(review::due_words(&db, 10).unwrap().is_empty());
+        // 手动改到期时间使其立即可复习
+        db.0.lock().unwrap().execute("UPDATE words SET due_at = ?1", [now_ts() - 5]).unwrap();
+        assert_eq!(review::due_words(&db, 10).unwrap().len(), 1);
+
+        let st = review::record_answer(&db, id, 2).unwrap();
+        assert_eq!(st.reps, 1);
+        assert_eq!(st.interval_min, 1440.0);
+        // 答对后到期时间推到未来
+        assert!(review::due_words(&db, 10).unwrap().is_empty());
+        // 复习记录落库
+        let n: i64 = db.0.lock().unwrap()
+            .query_row("SELECT COUNT(*) FROM review_records WHERE word_id = ?1", [id], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn csv_roundtrip() {
+        let db = test_db();
+        {
+            let conn = db.0.lock().unwrap();
+            add_word(&conn, "apple", "apple", &entry("apple"), "", "").unwrap();
+            add_word(&conn, "banana", "banana", &entry("banana"), "", "").unwrap();
+        }
+        let csv = export_csv(&db).unwrap();
+        // 清空后导入还原
+        db.0.lock().unwrap().execute("DELETE FROM words", []).unwrap();
+        assert_eq!(count_words(&db), 0);
+        let r = import_csv(&db, &csv).unwrap();
+        assert_eq!(r["imported"].as_i64().unwrap(), 2);
+        assert_eq!(count_words(&db), 2);
+        assert!(get_word_by_text(&db, "apple").unwrap().is_some());
+    }
+
+    #[test]
+    fn delete_cascades_sources_and_records() {
+        let db = test_db();
+        let id = {
+            let conn = db.0.lock().unwrap();
+            let (id, _) = add_word(&conn, "kiwi", "kiwi", &entry("kiwi"), "/s/k.png", "c").unwrap();
+            id
+        };
+        db.0.lock().unwrap().execute("UPDATE words SET due_at = ?1", [now_ts() - 1]).unwrap();
+        review::record_answer(&db, id, 0).unwrap();
+        assert_eq!(delete_words(&db, &[id]).unwrap(), 1);
+        let n: i64 = db.0.lock().unwrap().query_row("SELECT COUNT(*) FROM word_sources WHERE word_id = ?1", [id], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+        let n: i64 = db.0.lock().unwrap().query_row("SELECT COUNT(*) FROM review_records WHERE word_id = ?1", [id], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+    }
+}

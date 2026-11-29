@@ -29,6 +29,8 @@ pub struct AppState {
     pub shots_dir: PathBuf,
     pub sched_wake: Arc<tokio::sync::Notify>,
     pub overlay: Mutex<Option<OverlayCtx>>,
+    /// 待卡片页拉取的识别结果（避免 emit 早于监听注册的竞态）
+    pub pending_card: Mutex<Option<Value>>,
 }
 
 // ---------------- 权限 / 系统 ----------------
@@ -139,8 +141,24 @@ pub fn overlay_shot(state: State<'_, AppState>) -> AppResult<String> {
     Ok(ctx.shot_path)
 }
 
+/// 遮罩几何参数。生产构建的自定义协议会把 URL 查询串并入路径，
+/// 因此遮罩页不带参数，改由此命令获取。
+#[tauri::command]
+pub fn overlay_info(state: State<'_, AppState>) -> AppResult<Value> {
+    let ctx = state
+        .overlay
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| AppError::new("overlay", "无进行中的截图"))?;
+    let d = win::displays().into_iter().nth(ctx.display_index);
+    let (w, h) = d.map(|d| (d.w, d.h)).unwrap_or((1920.0, 1080.0));
+    Ok(json!({ "di": ctx.display_index, "w": w, "h": h, "scale": ctx.scale }))
+}
+
 #[tauri::command]
 pub async fn overlay_ready(app: AppHandle, label: String) -> AppResult<()> {
+    log::info!("overlay_ready: {label}");
     win::reveal_overlay(&app, &label)
 }
 
@@ -180,11 +198,25 @@ pub async fn finish_capture(
         let _ = std::fs::remove_file(&ctx.shot_path);
         return Err(AppError::new("empty-selection", "选区太小"));
     }
+    run_capture_pipeline(app, state, &ctx.shot_path, ctx.scale, x, y, w, h).await
+}
+
+/// 共享管道：冻结图 → 裁剪 → Vision OCR → 抽词 → 卡片窗口（数据经 pending_card）。
+/// x/y/w/h 为逻辑点坐标，scale = 像素/点。
+pub async fn run_capture_pipeline(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    shot_path: &str,
+    scale: f64,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+) -> AppResult<Value> {
     let db = state.db.clone();
     let ec = state.ec.clone();
     let dir = state.captures_dir.clone();
-    let shot = ctx.shot_path.clone();
-    let scale = ctx.scale;
+    let shot = shot_path.to_string();
     let (path, rgba) = tauri::async_runtime::spawn_blocking(move || {
         screenshot::crop_to_png(&shot, x, y, w, h, scale, &dir)
     })
@@ -231,21 +263,50 @@ pub async fn finish_capture(
         image::DynamicImage::ImageRgba8(small).save(&thumb_path)?;
     }
 
-    // 打开卡片窗口并推送数据
-    win::show_card(&app)?;
+    // 打开卡片窗口；数据存状态，由卡片页启动时 card_consume 拉取（无竞态）
     let payload = json!({
         "text": text,
         "words": words,
         "screenshot": final_shot.to_string_lossy(),
         "thumb": thumb_path.to_string_lossy(),
     });
-    let app2 = app.clone();
-    tauri::async_runtime::spawn(async move {
-        // 等卡片页加载并注册监听
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        let _ = app2.emit("card-data", &payload);
-    });
-    Ok(json!({ "ok": true }))
+    *state.pending_card.lock().unwrap() = Some(payload.clone());
+    win::show_card(&app)?;
+    let _ = std::fs::remove_file(shot_path); // 冻结原图用完即删
+    Ok(json!({ "ok": true, "data": payload }))
+}
+
+/// CLI 直接框选取词：裁剪冻结整屏 → OCR → 卡片。rect 为显示 0 逻辑点。
+/// 供 `--capture-rect` 二次启动转发与脚本化调用。
+#[tauri::command]
+pub async fn cli_capture(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    rect: Value,
+) -> AppResult<Value> {
+    if !native::have_screen_capture() {
+        return Err(AppError::new("no-permission", "需要屏幕录制权限"));
+    }
+    let x = rect.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+    let y = rect.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+    let w = rect.get("w").and_then(Value::as_f64).unwrap_or(0.0);
+    let h = rect.get("h").and_then(Value::as_f64).unwrap_or(0.0);
+    if w < 12.0 || h < 12.0 {
+        return Err(AppError::new("empty-selection", "选区太小"));
+    }
+    let dir = state.shots_dir.clone();
+    let (path, scale) = tauri::async_runtime::spawn_blocking(move || {
+        screenshot::freeze_display(0, &dir)
+    })
+    .await
+    .map_err(|e| AppError::new("join", e.to_string()))??;
+    run_capture_pipeline(app, state, &path, scale, x, y, w, h).await
+}
+
+/// 卡片页启动时拉取（并清空）待显示的识别结果。
+#[tauri::command]
+pub fn card_consume(state: State<'_, AppState>) -> Option<Value> {
+    state.pending_card.lock().unwrap().take()
 }
 
 #[tauri::command]
@@ -625,6 +686,14 @@ pub fn popup_ready(app: AppHandle, label: String) -> AppResult<()> {
 
 #[tauri::command]
 pub fn card_ready(app: AppHandle) -> AppResult<()> {
+    // 兜底：3 秒内页面仍未渲染（JS 未执行等）则直接显示，避免隐形窗口
+    let a = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        if let Some(w) = a.get_webview_window("card") {
+            let _ = w.show();
+        }
+    });
     win::card_show(&app)
 }
 

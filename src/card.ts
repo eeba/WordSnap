@@ -19,6 +19,7 @@ style.textContent = `
   :root { color-scheme: light dark; }
   * { box-sizing:border-box; margin:0; padding:0; }
   html, body { height:100%; }
+  #card { height:100%; }
   body {
     font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;
     font-size:13px; color:var(--fg); background:var(--bg);
@@ -50,7 +51,7 @@ style.textContent = `
   .ocrtext { margin:0 14px 8px; font-size:11.5px; color:var(--fg2); background:var(--bg-s);
     border:1px solid var(--line); border-radius:8px; padding:7px 10px; max-height:64px; overflow-y:auto;
     user-select:text; line-height:1.5; flex-shrink:0; white-space:pre-wrap; }
-  .words { flex:1; overflow-y:auto; border-top:1px solid var(--line); border-bottom:1px solid var(--line); }
+  .words { flex:1; min-height:60px; overflow-y:auto; border-top:1px solid var(--line); border-bottom:1px solid var(--line); }
   .wrow { display:flex; align-items:center; gap:9px; padding:7px 14px; cursor:default;
     border-bottom:1px solid var(--line); }
   .wrow:hover { background:var(--bg-s); }
@@ -63,7 +64,7 @@ style.textContent = `
   .wrow .unknown { color:var(--amber); font-size:10.5px; border:1px solid var(--amber);
     border-radius:8px; padding:0 6px; }
   .wrow .cnt { color:var(--fg3); font-size:11px; font-variant-numeric:tabular-nums; }
-  .detail { max-height:34%; overflow-y:auto; padding:10px 14px; border-bottom:1px solid var(--line);
+  .detail { max-height:34%; min-height:0; overflow-y:auto; padding:10px 14px; border-bottom:1px solid var(--line);
     flex-shrink:0; user-select:text; }
   .detail .hw { font-size:19px; font-weight:700; display:flex; align-items:center; gap:6px; }
   .detail .ph { color:var(--fg2); font-size:13px; font-weight:400; }
@@ -421,33 +422,52 @@ async function hydrate() {
   }
 }
 
+// 数据由后端状态取（卡片窗口可能复用，避免 emit 竞态）。
+// 页面 JS 比后端写状态稍慢启动时轮询几秒。
 let shown = false;
-listen<CardData>("card-data", (ev) => {
-  data = ev.payload;
-  hydrate().then(() => {
-    render();
-    // 内容就绪后再让后端真正显示窗口（避免白屏闪烁）
-    if (!shown) {
-      shown = true;
-      api.cardReady().catch(() => undefined);
-    }
-  });
-});
+function show() {
+  if (shown) return;
+  shown = true;
+  api.cardReady().catch(() => undefined);
+}
 
-// 兜底：3 秒仍无数据（后端异常）也要显示窗口，不让用户对着空气
-setTimeout(() => {
-  if (!shown) {
-    shown = true;
-    api.cardReady().catch(() => undefined);
-    if (!items.length) {
-      root.textContent = "";
-      const d = document.createElement("div");
-      d.className = "card";
-      const inner = document.createElement("div");
-      inner.className = "loading";
-      inner.textContent = "未收到识别结果";
-      d.appendChild(inner);
-      root.appendChild(d);
+function emptyState() {
+  root.textContent = "";
+  const d = document.createElement("div");
+  d.className = "card";
+  const inner = document.createElement("div");
+  inner.className = "loading";
+  inner.textContent = "未收到识别结果";
+  d.appendChild(inner);
+  root.appendChild(d);
+}
+
+let tries = 0;
+async function pull() {
+  if (data) return;
+  try {
+    const d = await api.cardConsume();
+    if (d) {
+      data = d;
+      await hydrate();
+      render();
+      show();
+      return;
     }
+  } catch {
+    /* 后端还没写好，继续等 */
   }
-}, 3000);
+  if (++tries < 40) setTimeout(pull, 150);
+  else {
+    emptyState();
+    show();
+  }
+}
+pull();
+
+// 窗口复用时后端 emit card-refresh：重新拉取新一批识别结果。
+listen("card-refresh", () => {
+  data = null;
+  tries = 0;
+  pull();
+}).catch(() => undefined);

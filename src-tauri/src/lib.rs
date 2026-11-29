@@ -221,9 +221,9 @@ async fn start_capture_cmd(app: &tauri::AppHandle) -> AppResult<()> {
         scale,
         display_index: d.index,
     });
-    // 冻结图经资产协议（convertFileSrc）进遮罩，不走 URL 传参
-    let url = format!("capture.html?di={}&w={}&h={}&scale={}", d.index, d.w, d.h, d.scale);
-    win::show_capture_overlay(app, d.index, &url)
+    // 冻结图经资产协议（convertFileSrc）进遮罩，不走 URL 传参；
+    // 生产协议会把查询串并入路径 → 遮罩页无参数，几何经 overlay_info 获取
+    win::show_capture_overlay(app, d.index, "capture.html")
 }
 
 pub fn run() {
@@ -234,8 +234,40 @@ pub fn run() {
     .init();
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            win::show_main(app); // 二次启动 → 唤起主窗口
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            // 二次启动：--capture 触发遮罩取词；--capture-rect x,y,w,h 直接框选；否则唤起主窗口
+            log::info!("二次启动 argv={argv:?}");
+            if let Some(rect) = argv.iter().find_map(|a| a.strip_prefix("--capture-rect=")) {
+                let nums: Vec<f64> = rect.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                if nums.len() == 4 {
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        use tauri::Manager;
+                        let state = app.state::<AppState>();
+                        let r = commands::cli_capture(
+                            app.clone(),
+                            state,
+                            serde_json::json!({ "x": nums[0], "y": nums[1], "w": nums[2], "h": nums[3] }),
+                        )
+                        .await;
+                        if let Err(e) = r {
+                            log::warn!("命令行框选截图失败: {e}");
+                        }
+                    });
+                    return;
+                }
+                log::warn!("--capture-rect 参数无效（应为 x,y,w,h 逻辑点）");
+            }
+            if argv.iter().any(|a| a == "--capture") {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = start_capture_cmd(&app).await {
+                        log::warn!("命令行截图触发失败: {e}");
+                    }
+                });
+            } else {
+                win::show_main(app);
+            }
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
@@ -254,8 +286,10 @@ pub fn run() {
             commands::get_settings,
             commands::update_settings,
             commands::start_capture,
+            commands::cli_capture,
             commands::overlay_ready,
             commands::overlay_shot,
+            commands::overlay_info,
             commands::capture_cancel,
             commands::finish_capture,
             commands::retry_ocr,
@@ -284,6 +318,7 @@ pub fn run() {
             commands::reminder_start_review,
             commands::popup_ready,
             commands::card_ready,
+            commands::card_consume,
             commands::close_window,
             commands::show_main,
             commands::sched_state,
@@ -316,6 +351,7 @@ pub fn run() {
                 shots_dir,
                 sched_wake: Arc::new(tokio::sync::Notify::new()),
                 overlay: Mutex::new(None),
+                pending_card: Mutex::new(None),
             });
 
             build_tray(&handle)?;

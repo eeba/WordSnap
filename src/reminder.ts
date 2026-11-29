@@ -1,8 +1,17 @@
 // 轻量复习提醒弹窗：不抢焦点、置顶显示、三个动作。
+import { listen } from "@tauri-apps/api/event";
 import { api } from "./ipc";
 
+function parseDue(query: string): { due: number; fresh: number } {
+  const q = new URLSearchParams(query);
+  return {
+    due: parseInt(q.get("due") ?? "0", 10) || 0,
+    fresh: parseInt(q.get("fresh") ?? "0", 10) || 0,
+  };
+}
+
 const params = new URLSearchParams(location.search);
-const due = parseInt(params.get("due") ?? "0", 10) || 0;
+let { due, fresh } = parseDue(params.toString());
 
 const style = document.createElement("style");
 style.textContent = `
@@ -35,7 +44,11 @@ box.className = "rem";
 
 const title = document.createElement("div");
 title.className = "rem-t";
-title.textContent = `该复习单词了 · ${due} 个到期`;
+function renderTitle() {
+  const base = `该复习单词了 · ${due} 个到期`;
+  title.textContent = fresh > 0 ? `${base}（新词 ${fresh}）` : base;
+}
+renderTitle();
 const sub = document.createElement("div");
 sub.className = "rem-s";
 sub.textContent = "花两分钟清一下队列？";
@@ -67,5 +80,15 @@ btns.appendChild(mkBtn("开始复习", "btn primary", () => {
 box.appendChild(btns);
 root.appendChild(box);
 
-// 内容就绪 → 后端真正显示（不激活、不抢焦点）
+// 首次：内容已就绪 → 通知后端显示（不激活、不抢焦点）。
+// 复用路径：后端带新查询串再次触发 → 更新文案并重新通知显示（幂等）。
+listen<string>("popup-ready", (ev) => {
+  if (ev.payload) {
+    const p = parseDue(ev.payload);
+    due = p.due;
+    fresh = p.fresh;
+    renderTitle();
+  }
+  api.popupReady("reminder").catch(() => undefined);
+}).catch(() => undefined);
 api.popupReady("reminder").catch(() => undefined);

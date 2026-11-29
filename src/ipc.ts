@@ -113,6 +113,7 @@ export const api = {
   startCapture: () => invoke<void>("start_capture"),
   overlayReady: (label: string) => invoke<void>("overlay_ready", { label }),
   overlayShot: () => invoke<string>("overlay_shot"),
+  overlayInfo: () => invoke<{ di: number; w: number; h: number; scale: number }>("overlay_info"),
   captureCancel: () => invoke<void>("capture_cancel"),
   finishCapture: (rect: { x: number; y: number; w: number; h: number }) =>
     invoke<{ ok: boolean }>("finish_capture", { rect }),
@@ -182,6 +183,7 @@ export const api = {
 
   // 窗口
   cardReady: () => invoke<void>("card_ready"),
+  cardConsume: () => invoke<CardData | null>("card_consume"),
   closeWindow: () => invoke<void>("close_window"),
   showMain: () => invoke<void>("show_main"),
 
