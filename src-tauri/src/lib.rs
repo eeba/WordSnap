@@ -160,17 +160,42 @@ pub fn rebind_shortcut(app: &tauri::AppHandle, sc: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// 打开主窗口：从托盘（Accessory 状态）唤起时恢复 Dock 图标并激活到前台。
+fn open_main_front(app: &tauri::AppHandle) {
+    use tauri::ActivationPolicy;
+    let _ = app.set_activation_policy(ActivationPolicy::Regular);
+    win::show_main(app);
+    native::activate_app();
+}
+
 fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem};
-    use tauri::tray::TrayIconBuilder;
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
     let i_capture = MenuItem::with_id(app, "capture", "捕获单词  ⌥⇧S", true, None::<&str>)?;
     let i_review = MenuItem::with_id(app, "review", "开始复习", true, None::<&str>)?;
     let i_open = MenuItem::with_id(app, "open", "打开 WordSnap", true, None::<&str>)?;
     let i_quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&i_capture, &i_review, &i_open, &i_quit])?;
+    // 单色模板图标：macOS 按菜单栏深浅色自动反色
+    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))
+        .expect("tray.png 内嵌失败");
     TrayIconBuilder::new()
+        .icon(icon)
+        .icon_as_template(true)
         .menu(&menu)
+        .show_menu_on_left_click(false)
         .tooltip("WordSnap")
+        .on_tray_icon_event(|tray, ev| {
+            // 左键单击 → 打开主窗口；右键保持弹出菜单
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = ev
+            {
+                open_main_front(tray.app_handle());
+            }
+        })
         .on_menu_event(|app, ev| match ev.id.as_ref() {
             "capture" => {
                 let app = app.clone();
@@ -184,7 +209,7 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                 let _ = win::open_review(app);
                 let _ = tauri::Emitter::emit(app, "review-open", ());
             }
-            "open" => win::show_main(app),
+            "open" => open_main_front(app),
             "quit" => {
                 app.exit(0);
             }
@@ -266,7 +291,7 @@ pub fn run() {
                     }
                 });
             } else {
-                win::show_main(app);
+                open_main_front(app);
             }
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -394,10 +419,13 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                // 主窗口关闭 → 隐藏进托盘；其他窗口直接销毁
+                // 主窗口关闭 → 隐藏并退为纯托盘应用（Dock 图标消失，
+                // 菜单栏只留托盘图标）；经托盘可恢复。其他窗口直接销毁。
                 if window.label() == "main" {
                     api.prevent_close();
                     let _ = window.hide();
+                    use tauri::ActivationPolicy;
+                    let _ = window.app_handle().set_activation_policy(ActivationPolicy::Accessory);
                 }
             }
         })

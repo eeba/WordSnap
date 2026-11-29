@@ -13,6 +13,7 @@ extern "C" {
     fn vs_show_no_activate(win: *mut c_void);
     #[allow(dead_code)]
     fn vs_hide_window(win: *mut c_void);
+    fn vs_activate_app();
     fn vs_ocr_png(path: *const c_char, with_chinese: c_int) -> *mut c_char;
     fn vs_ocr_rgba(
         data: *const u8,
@@ -68,6 +69,11 @@ pub fn show_no_activate(ns_win: *mut c_void) {
 #[allow(dead_code)]
 pub fn hide_window(ns_win: *mut c_void) {
     unsafe { vs_hide_window(ns_win) }
+}
+
+/// 激活应用（把窗口带到前台，跨 Space 也可）。
+pub fn activate_app() {
+    unsafe { vs_activate_app() }
 }
 
 /// OCR（RGBA 字节）：返回 {"lines":[{"text","x","y","h"}]} 或 {"error":...}

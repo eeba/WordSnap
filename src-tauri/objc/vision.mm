@@ -159,6 +159,13 @@ extern "C" void vs_hide_window(void* win) {
     }
 }
 
+// 激活应用（把窗口带到前台；Accessory 策略下打开主窗口时调用）。
+extern "C" void vs_activate_app(void) {
+    @autoreleasepool {
+        [NSApp activateIgnoringOtherApps:YES];
+    }
+}
+
 // ---------------- OCR ----------------
 // 返回 malloc JSON: {"lines":[{"text","x","y","h"}]} 或 {"error":..}
 // x/y/h 为图像比例（y 自顶部）。langs: 0=en, 1=en+zh。
