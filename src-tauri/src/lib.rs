@@ -290,6 +290,11 @@ pub fn run() {
                         log::warn!("命令行截图触发失败: {e}");
                     }
                 });
+            } else if argv.iter().any(|a| a == "--review") {
+                // 二次启动打开复习窗口（托盘菜单同款路径）
+                let _ = win::open_review(&app);
+                let _ = tauri::Emitter::emit(app, "review-open", ());
+                native::activate_app();
             } else {
                 open_main_front(app);
             }

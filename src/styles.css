@@ -74,6 +74,16 @@ html, body {
 #app { height: 100%; }
 #review { height: 100%; }
 
+/* 独立复习窗口：Overlay 标题栏下红绿灯按钮悬浮在内容左上角。
+   预留顶部安全区（兼作拖拽移动区），内容整体下移避开按钮。 */
+.review-body #review {
+  padding-top: 38px;
+  -webkit-app-region: drag;
+}
+.review-body #review :where(*) {
+  -webkit-app-region: no-drag;
+}
+
 ::-webkit-scrollbar { width: 9px; height: 9px; }
 ::-webkit-scrollbar-thumb {
   background: var(--line-strong);
