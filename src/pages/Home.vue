@@ -47,7 +47,13 @@ async function startCapture() {
     await api.startCapture();
   } catch (e) {
     const msg = errMsg(e);
-    if (!msg.includes("权限")) toast(msg);
+    if (msg.includes("权限")) {
+      // 缺权限：弹系统授权引导，授权后应用会自动重启生效
+      toast("需要屏幕录制权限，请在弹窗中允许");
+      api.requestScreenCapture().catch(() => undefined);
+    } else {
+      toast(msg);
+    }
   }
 }
 </script>

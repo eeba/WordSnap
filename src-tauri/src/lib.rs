@@ -62,6 +62,17 @@ mod shortcut_tests {
         assert!(parse_shortcut("Alt+NotAKey").is_err());
         assert!(parse_shortcut("Alt+Shift").is_err()); // 缺主键
     }
+
+    #[test]
+    fn formats_shortcut_for_tray_display() {
+        assert_eq!(shortcut_display("Alt+Shift+S"), "⌥⇧S");
+        assert_eq!(shortcut_display("Alt+Ctrl+A"), "⌃⌥A");
+        assert_eq!(shortcut_display("Cmd+Shift+G"), "⇧⌘G");
+        assert_eq!(shortcut_display("Cmd+1"), "⌘1");
+        assert_eq!(shortcut_display("Ctrl+Space"), "⌃Space");
+        assert_eq!(shortcut_display("Alt+KeyG"), "⌥G");
+        assert_eq!(shortcut_display("Cmd+ArrowUp"), "⌘↑");
+    }
 }
 
 /// 把用户侧按键名归一化为 keyboard-types 的 W3C Code 名（S→KeyS、1→Digit1…）。
@@ -156,8 +167,57 @@ pub fn rebind_shortcut(app: &tauri::AppHandle, sc: &str) -> AppResult<()> {
     .map_err(|e| {
         AppError::new("shortcut", format!("快捷键 {sc} 注册失败（可能与其他应用冲突）: {e}"))
     })?;
+    refresh_tray_menu(app, sc);
     log::info!("全局快捷键已注册: {sc}");
     Ok(())
+}
+
+/// "Alt+Shift+S" → "⌥⇧S"（托盘菜单展示用，修饰键按 macOS 惯例 ⌃⌥⇧⌘ 排序）。
+fn shortcut_display(s: &str) -> String {
+    let (mut ctrl, mut alt, mut shift, mut cmd) = (false, false, false, false);
+    let mut key = String::new();
+    for part in s.split('+') {
+        match part.trim().to_lowercase().as_str() {
+            "ctrl" | "control" => ctrl = true,
+            "alt" | "option" | "opt" => alt = true,
+            "shift" => shift = true,
+            "cmd" | "command" | "meta" | "super" => cmd = true,
+            other => {
+                let chars: Vec<char> = other.chars().collect();
+                key = if chars.len() == 1 {
+                    chars[0].to_ascii_uppercase().to_string()
+                } else if let Some(rest) = other.strip_prefix("key") {
+                    rest.to_ascii_uppercase()
+                } else if let Some(rest) = other.strip_prefix("digit") {
+                    rest.to_string()
+                } else {
+                    match other {
+                        "space" => "Space".into(),
+                        "enter" | "return" => "↩".into(),
+                        "tab" => "⇥".into(),
+                        "esc" | "escape" => "⎋".into(),
+                        "arrowleft" => "←".into(),
+                        "arrowup" => "↑".into(),
+                        "arrowright" => "→".into(),
+                        "arrowdown" => "↓".into(),
+                        "home" => "↖".into(),
+                        "end" => "↘".into(),
+                        "pageup" => "⇞".into(),
+                        "pagedown" => "⇟".into(),
+                        "backspace" | "delete" => "⌫".into(),
+                        o => o.to_string(),
+                    }
+                };
+            }
+        }
+    }
+    let mut out = String::new();
+    if ctrl { out.push('⌃'); }
+    if alt { out.push('⌥'); }
+    if shift { out.push('⇧'); }
+    if cmd { out.push('⌘'); }
+    out.push_str(&key);
+    out
 }
 
 /// 打开主窗口：从托盘（Accessory 状态）唤起时恢复 Dock 图标并激活到前台。
@@ -168,14 +228,42 @@ fn open_main_front(app: &tauri::AppHandle) {
     native::activate_app();
 }
 
+/// 托盘菜单句柄（供快捷键变更后刷新文案）。macOS 菜单操作须在主线程。
+pub struct TrayMenu(pub tauri::menu::Menu<tauri::Wry>);
+
+/// 按当前快捷键刷新托盘菜单里的"捕获单词"文案。
+pub fn refresh_tray_menu(app: &tauri::AppHandle, sc: &str) {
+    let Some(state) = app.try_state::<TrayMenu>() else { return };
+    let menu = state.0.clone();
+    let text = format!("捕获单词  {}", shortcut_display(sc));
+    if let Err(e) = app.run_on_main_thread(move || {
+        if let Some(tauri::menu::MenuItemKind::MenuItem(item)) = menu.get("capture") {
+            let _ = item.set_text(text);
+        }
+    }) {
+        log::warn!("托盘菜单刷新失败: {e}");
+    }
+}
+
 fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-    let i_capture = MenuItem::with_id(app, "capture", "捕获单词  ⌥⇧S", true, None::<&str>)?;
+    let sc = {
+        let state = app.state::<AppState>();
+        settings::load(&state.db).shortcut
+    };
+    let i_capture = MenuItem::with_id(
+        app,
+        "capture",
+        format!("捕获单词  {}", shortcut_display(&sc)),
+        true,
+        None::<&str>,
+    )?;
     let i_review = MenuItem::with_id(app, "review", "开始复习", true, None::<&str>)?;
     let i_open = MenuItem::with_id(app, "open", "打开 WordSnap", true, None::<&str>)?;
     let i_quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&i_capture, &i_review, &i_open, &i_quit])?;
+    app.manage(TrayMenu(menu.clone()));
     // 单色模板图标：macOS 按菜单栏深浅色自动反色
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))
         .expect("tray.png 内嵌失败");
@@ -385,6 +473,28 @@ pub fn run() {
             });
 
             build_tray(&handle)?;
+
+            // 启动即检测屏幕录制权限：缺失就弹出系统授权引导（用户点"允许"
+            // 或到设置打开开关后，轮询发现授权完成 → 自动重启应用生效）。
+            // 每次重新打包 ad-hoc 重签都会使旧授权失效，靠这个引导恢复。
+            tauri::async_runtime::spawn({
+                let handle = handle.clone();
+                async move {
+                    if native::have_screen_capture() {
+                        return;
+                    }
+                    log::warn!("缺少屏幕录制权限，弹出系统授权引导");
+                    native::request_screen_capture();
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        if native::have_screen_capture() {
+                            log::info!("屏幕录制权限已授予，重启应用以生效");
+                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                            handle.restart();
+                        }
+                    }
+                }
+            });
 
             // 全局快捷键
             let s = settings::load(&db);
