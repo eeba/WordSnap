@@ -118,6 +118,8 @@ pub fn show_card(app: &AppHandle) -> AppResult<()> {
             if let Some(w) = a.get_webview_window("card") {
                 let _ = w.show();
                 native::show_no_activate(mac_ns_window(&w));
+                native::activate_app();
+                let _ = w.set_focus();
             }
         });
         return Ok(());
@@ -182,8 +184,13 @@ pub fn show_popup(app: &AppHandle, label: &str, url: &str, w: f64, h: f64) -> Ap
     Ok(())
 }
 
-/// 弹窗内容就绪后显示（不激活 app）。
-pub fn popup_ready(app: &AppHandle, label: &str) -> AppResult<()> {
+/// 弹窗内容就绪后显示。
+/// `focus=false`：非激活显示（后台定时提醒，不抢前台 app 焦点）。
+/// `focus=true`：激活 app 并成为 key window。卡片里有可编辑输入框，
+/// 非激活窗口收不到键盘输入（tao 的 acceptsFirstMouse 会把点击透传给
+/// 网页但不激活窗口），必须激活后才能输入；卡片只在用户主动取词后出现，
+/// 此时聚焦是符合预期的。
+fn show_ready(app: &AppHandle, label: &str, focus: bool) -> AppResult<()> {
     let w = app
         .get_webview_window(label)
         .ok_or_else(|| AppError::new("win", "窗口不存在"))?;
@@ -193,14 +200,23 @@ pub fn popup_ready(app: &AppHandle, label: &str) -> AppResult<()> {
     on_main(app, move || {
         if let Some(w) = a.get_webview_window(&l) {
             native::show_no_activate(mac_ns_window(&w));
+            if focus {
+                native::activate_app();
+                let _ = w.set_focus();
+            }
         }
     });
     Ok(())
 }
 
-/// 卡片内容就绪后显示（不激活 app）。
+/// 提醒弹窗内容就绪后显示（不激活 app）。
+pub fn popup_ready(app: &AppHandle, label: &str) -> AppResult<()> {
+    show_ready(app, label, false)
+}
+
+/// 卡片内容就绪后显示（激活并聚焦，保证可输入）。
 pub fn card_show(app: &AppHandle) -> AppResult<()> {
-    popup_ready(app, "card")
+    show_ready(app, "card", true)
 }
 
 /// 打开（或唤醒）复习窗口。
