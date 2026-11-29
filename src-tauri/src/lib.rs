@@ -19,6 +19,7 @@ use dict::Ecdict;
 use error::{AppError, AppResult};
 use scheduler::Scheduler;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{Manager, RunEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
@@ -307,11 +308,39 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// 屏幕录制权限：弹系统引导并监视授权结果，一旦授予自动重启应用生效。
+/// 已运行进程不会实时感知新授权，必须重启；ad-hoc 重签后授权失效也靠此恢复。
+/// 多次调用只启动一个监视任务。
+pub fn ensure_screen_capture(app: &tauri::AppHandle) {
+    static WATCHING: AtomicBool = AtomicBool::new(false);
+    if native::have_screen_capture() {
+        return;
+    }
+    native::request_screen_capture();
+    log::warn!("缺少屏幕录制权限，已弹出系统授权引导");
+    if WATCHING.swap(true, Ordering::SeqCst) {
+        return; // 已有监视任务在跑
+    }
+    tauri::async_runtime::spawn({
+        let handle = app.clone();
+        async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                if native::have_screen_capture() {
+                    log::info!("屏幕录制权限已授予，重启应用以生效");
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    handle.restart();
+                }
+            }
+        }
+    });
+}
+
 /// 托盘/命令共用的截图入口。
 async fn start_capture_cmd(app: &tauri::AppHandle) -> AppResult<()> {
     let state = app.state::<AppState>();
     if !native::have_screen_capture() {
-        native::request_screen_capture();
+        ensure_screen_capture(app);
         return Err(AppError::new("no-permission", "需要屏幕录制权限"));
     }
     if state.overlay.lock().unwrap().is_some() {
@@ -474,27 +503,8 @@ pub fn run() {
 
             build_tray(&handle)?;
 
-            // 启动即检测屏幕录制权限：缺失就弹出系统授权引导（用户点"允许"
-            // 或到设置打开开关后，轮询发现授权完成 → 自动重启应用生效）。
-            // 每次重新打包 ad-hoc 重签都会使旧授权失效，靠这个引导恢复。
-            tauri::async_runtime::spawn({
-                let handle = handle.clone();
-                async move {
-                    if native::have_screen_capture() {
-                        return;
-                    }
-                    log::warn!("缺少屏幕录制权限，弹出系统授权引导");
-                    native::request_screen_capture();
-                    loop {
-                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                        if native::have_screen_capture() {
-                            log::info!("屏幕录制权限已授予，重启应用以生效");
-                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                            handle.restart();
-                        }
-                    }
-                }
-            });
+            // 启动即检测屏幕录制权限，缺失则弹系统授权引导并监视自动重启
+            ensure_screen_capture(&handle);
 
             // 全局快捷键
             let s = settings::load(&db);

@@ -48,9 +48,8 @@ async function startCapture() {
   } catch (e) {
     const msg = errMsg(e);
     if (msg.includes("权限")) {
-      // 缺权限：弹系统授权引导，授权后应用会自动重启生效
-      toast("需要屏幕录制权限，请在弹窗中允许");
-      api.requestScreenCapture().catch(() => undefined);
+      // 后端已自动弹系统授权引导，授权后应用会自动重启生效
+      toast("需要屏幕录制权限：请在系统弹窗中点「打开系统设置」并允许，授权后自动生效");
     } else {
       toast(msg);
     }

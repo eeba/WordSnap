@@ -105,7 +105,7 @@ pub async fn start_capture(app: AppHandle, state: State<'_, AppState>) -> AppRes
         return Ok(()); // 已在截图流程中
     }
     if !native::have_screen_capture() {
-        native::request_screen_capture();
+        crate::ensure_screen_capture(&app);
         return Err(AppError::new("no-permission", "需要「屏幕录制」权限后重试"));
     }
     let idx = native::mouse_display();
@@ -285,6 +285,7 @@ pub async fn cli_capture(
     rect: Value,
 ) -> AppResult<Value> {
     if !native::have_screen_capture() {
+        crate::ensure_screen_capture(&app);
         return Err(AppError::new("no-permission", "需要屏幕录制权限"));
     }
     let x = rect.get("x").and_then(Value::as_f64).unwrap_or(0.0);
