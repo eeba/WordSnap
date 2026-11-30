@@ -1,6 +1,7 @@
 // 轻量复习提醒弹窗：不抢焦点、置顶显示、三个动作。
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./ipc";
+import { enableWindowDrag } from "./drag";
 
 function parseDue(query: string): { due: number; fresh: number } {
   const q = new URLSearchParams(query);
@@ -79,6 +80,8 @@ btns.appendChild(mkBtn("开始复习", "btn primary", () => {
 }));
 box.appendChild(btns);
 root.appendChild(box);
+// 非按钮区域可拖动提醒窗口
+enableWindowDrag(box);
 
 // 首次：内容已就绪 → 通知后端显示（不激活、不抢焦点）。
 // 复用路径：后端带新查询串再次触发 → 更新文案并重新通知显示（幂等）。

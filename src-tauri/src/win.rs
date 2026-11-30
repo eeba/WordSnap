@@ -66,6 +66,9 @@ pub fn show_capture_overlay(app: &AppHandle, index: usize, url: &str) -> AppResu
         .position(d.x, d.y)
         .inner_size(d.w, d.h)
         .visible(false)
+        // 遮罩不激活应用（不抢前台），若首击被窗口激活吞掉，
+        // 用户从其他应用按快捷键后的第一次框选就会「没反应」。
+        .accept_first_mouse(true)
         .build()
         .map_err(|e| AppError::new("win", e.to_string()))?;
     Ok(())
@@ -179,6 +182,9 @@ pub fn show_popup(app: &AppHandle, label: &str, url: &str, w: f64, h: f64) -> Ap
         .inner_size(w, h)
         .position(x, y)
         .visible(false)
+        // 提醒弹窗非激活显示（不抢焦点），首击必须直达网页按钮，
+        // 否则点「开始复习」等按钮要连点两次才生效。
+        .accept_first_mouse(true)
         .build()
         .map_err(|e| AppError::new("win", e.to_string()))?;
     Ok(())

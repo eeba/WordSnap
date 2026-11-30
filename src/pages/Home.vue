@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api, errMsg, type HomeStats, type Word } from "../ipc";
 import { store, toast } from "../store";
 
@@ -8,6 +9,7 @@ const stats = ref<HomeStats | null>(null);
 const recent = ref<Word[]>([]);
 const loading = ref(true);
 const router = useRouter();
+let unlisten: UnlistenFn | undefined;
 
 const hotkey = computed(() => {
   const sc = store.settings?.shortcut ?? "Alt+Shift+S";
@@ -20,7 +22,7 @@ const hotkey = computed(() => {
     .replace(/\+/g, "");
 });
 
-onMounted(async () => {
+async function load() {
   try {
     const r = await api.homeStats();
     stats.value = r.stats;
@@ -30,7 +32,14 @@ onMounted(async () => {
   } finally {
     loading.value = false;
   }
+}
+
+onMounted(async () => {
+  await load();
+  // 取词卡片收录后由后端推送 word-added，刷新首页统计与最近收录
+  unlisten = await listen("word-added", load);
 });
+onBeforeUnmount(() => unlisten?.());
 
 function ago(ts: number): string {
   const d = Math.floor(Date.now() / 1000 - ts);
@@ -48,8 +57,8 @@ async function startCapture() {
   } catch (e) {
     const msg = errMsg(e);
     if (msg.includes("权限")) {
-      // 后端已自动弹系统授权引导，授权后应用会自动重启生效
-      toast("需要屏幕录制权限：请在系统弹窗中点「打开系统设置」并允许，授权后自动生效");
+      // 后端已自动发起系统授权并打开设置，授权后应用会自动重启生效
+      toast("需要屏幕录制权限：请在系统设置 → 隐私与安全性 → 屏幕录制中允许 WordSnap，授权后自动生效");
     } else {
       toast(msg);
     }

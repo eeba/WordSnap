@@ -3,6 +3,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { api, errMsg, type CardData, type DictEntry } from "./ipc";
 import { speak } from "./theme";
+import { enableWindowDrag } from "./drag";
 
 interface Item {
   raw: string;
@@ -146,6 +147,8 @@ function render() {
   const closeBtn = mkBtn("关闭", "btn sm", () => api.closeWindow());
   head.appendChild(closeBtn);
   card.appendChild(head);
+  // 卡片头部空白区可拖动窗口（WKWebView 不支持 -webkit-app-region）
+  enableWindowDrag(head);
 
   // 截图
   if (data.thumb) {
@@ -398,17 +401,16 @@ async function saveChecked() {
     if (chosen.length === 1) {
       const it = chosen[0];
       const entry = it.entry && it.entry.source !== "none" ? it.entry : manualEntry(it);
-      const r = await api.saveWord({
+      await api.saveWord({
         word: it.lemma, lemma: it.lemma, entry,
         screenshot: data.screenshot, context: data.text,
       });
-      toast(r.fresh ? `已收录 ${it.lemma}` : `${it.lemma} 已存在，出现次数 +1`);
       // 手动填写/编辑过的释义写回词典缓存（source=manual，之后不被覆盖）
       if (entry.source === "manual") {
         await api.updateDictEntry(entry).catch(() => undefined);
       }
     } else {
-      const r = await api.batchSave({
+      await api.batchSave({
         items: chosen.map((i) => ({
           word: i.lemma,
           lemma: i.lemma,
@@ -417,7 +419,6 @@ async function saveChecked() {
         screenshot: data.screenshot,
         context: data.text,
       });
-      toast(`收录完成：新增 ${r.fresh}，合并 ${chosen.length - r.fresh}`);
       for (const i of chosen) {
         if (!i.entry || i.entry.source === "none") {
           await api.updateDictEntry(manualEntry(i)).catch(() => undefined);
@@ -425,7 +426,8 @@ async function saveChecked() {
       }
     }
     items.forEach((i) => (i.checked = false));
-    render();
+    // 收录完成即收起卡片；主界面各页由后端 word-added 事件自动刷新
+    await api.closeWindow().catch(() => undefined);
   } catch (e) {
     toast(errMsg(e));
   }

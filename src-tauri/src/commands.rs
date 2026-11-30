@@ -12,6 +12,7 @@ use crate::vocab;
 use crate::win;
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
@@ -28,9 +29,11 @@ pub struct AppState {
     pub captures_dir: PathBuf,
     pub shots_dir: PathBuf,
     pub sched_wake: Arc<tokio::sync::Notify>,
-    pub overlay: Mutex<Option<OverlayCtx>>,
+    pub overlay: Mutex<Vec<OverlayCtx>>,
     /// 待卡片页拉取的识别结果（避免 emit 早于监听注册的竞态）
     pub pending_card: Mutex<Option<Value>>,
+    /// 后台启动（--hidden，开机自启）：主窗口不随首帧显示
+    pub launch_hidden: AtomicBool,
 }
 
 // ---------------- 权限 / 系统 ----------------
@@ -44,8 +47,8 @@ pub fn check_permissions() -> Value {
 }
 
 #[tauri::command]
-pub fn request_screen_capture() {
-    native::request_screen_capture();
+pub fn request_screen_capture(app: AppHandle) {
+    crate::request_screen_capture_now(&app);
 }
 
 #[tauri::command]
@@ -99,58 +102,107 @@ pub async fn update_settings(
 
 // ---------------- 截图 / OCR ----------------
 
-#[tauri::command]
-pub async fn start_capture(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
-    if state.overlay.lock().unwrap().is_some() {
+/// 遮罩窗口 label 里的显示器下标（`capture-<index>`）。
+fn overlay_index(label: &str) -> Option<usize> {
+    label.strip_prefix("capture-")?.parse().ok()
+}
+
+/// 取发起调用的遮罩窗口对应的截图上下文。
+fn overlay_ctx(state: &AppState, label: &str) -> Option<OverlayCtx> {
+    let idx = overlay_index(label)?;
+    state
+        .overlay
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|c| c.display_index == idx)
+        .cloned()
+}
+
+fn close_overlays(app: &AppHandle) {
+    for w in app.webview_windows().values() {
+        if w.label().starts_with("capture-") {
+            let _ = w.close();
+        }
+    }
+}
+
+/// 截图入口（快捷键 / 托盘 / 首页按钮共用）：冻结**所有**显示器，
+/// 每块屏各开一个遮罩，用户可在任意一块屏上框选。
+pub async fn begin_capture(app: &AppHandle) -> AppResult<()> {
+    let state = app.state::<AppState>();
+    if !state.overlay.lock().unwrap().is_empty() {
         return Ok(()); // 已在截图流程中
     }
     if !native::have_screen_capture() {
-        crate::ensure_screen_capture(&app);
+        crate::ensure_screen_capture(app);
         return Err(AppError::new("no-permission", "需要「屏幕录制」权限后重试"));
     }
-    let idx = native::mouse_display();
     let ds = win::displays();
-    let d = ds
-        .into_iter()
-        .nth(idx)
-        .ok_or_else(|| AppError::new("display", "未找到显示器"))?;
-    let (path, scale) = {
+    if ds.is_empty() {
+        return Err(AppError::new("display", "未找到显示器"));
+    }
+    // 逐屏冻结（先全部截完再开遮罩，避免截到自己）
+    let mut ctxs: Vec<OverlayCtx> = Vec::new();
+    for d in &ds {
         let dir = state.shots_dir.clone();
-        tauri::async_runtime::spawn_blocking(move || screenshot::freeze_display(idx, &dir))
-            .await
-            .map_err(|e| AppError::new("join", e.to_string()))??
-    };
-    *state.overlay.lock().unwrap() = Some(OverlayCtx {
-        shot_path: path.clone(),
-        scale,
-        display_index: d.index,
-    });
-    let url = format!("capture.html?di={}&w={}&h={}&scale={}", d.index, d.w, d.h, d.scale);
-    win::show_capture_overlay(&app, d.index, &url)
+        let idx = d.index;
+        let frozen =
+            tauri::async_runtime::spawn_blocking(move || screenshot::freeze_display(idx, &dir))
+                .await;
+        match frozen {
+            Ok(Ok((path, scale))) => ctxs.push(OverlayCtx {
+                shot_path: path,
+                scale,
+                display_index: d.index,
+            }),
+            Ok(Err(e)) => log::warn!("冻结显示器 {} 失败: {e}", d.index),
+            Err(e) => log::warn!("冻结显示器 {} 任务失败: {e}", d.index),
+        }
+    }
+    if ctxs.is_empty() {
+        return Err(AppError::new(
+            "screenshot",
+            "截图失败，请检查「屏幕录制」权限",
+        ));
+    }
+    *state.overlay.lock().unwrap() = ctxs.clone();
+    let mut shown = 0;
+    for c in &ctxs {
+        match win::show_capture_overlay(app, c.display_index, "capture.html") {
+            Ok(()) => shown += 1,
+            Err(e) => log::warn!("创建遮罩失败（显示器 {}）: {e}", c.display_index),
+        }
+    }
+    if shown == 0 {
+        let drained: Vec<OverlayCtx> = std::mem::take(&mut *state.overlay.lock().unwrap());
+        for c in drained {
+            let _ = std::fs::remove_file(&c.shot_path);
+        }
+        return Err(AppError::new("win", "无法创建截图遮罩"));
+    }
+    log::info!("截图遮罩已就绪: {shown} 块屏");
+    Ok(())
 }
 
-/// 遮罩拉取冻结整屏图（asset 协议 URL，避免 URL 传 base64）。
 #[tauri::command]
-pub fn overlay_shot(state: State<'_, AppState>) -> AppResult<String> {
-    let ctx = state
-        .overlay
-        .lock()
-        .unwrap()
-        .clone()
-        .ok_or_else(|| AppError::new("overlay", "无进行中的截图"))?;
-    Ok(ctx.shot_path)
+pub async fn start_capture(app: AppHandle) -> AppResult<()> {
+    begin_capture(&app).await
 }
 
-/// 遮罩几何参数。生产构建的自定义协议会把 URL 查询串并入路径，
-/// 因此遮罩页不带参数，改由此命令获取。
+/// 遮罩拉取本屏冻结图（asset 协议 URL，避免 URL 传 base64）。
 #[tauri::command]
-pub fn overlay_info(state: State<'_, AppState>) -> AppResult<Value> {
-    let ctx = state
-        .overlay
-        .lock()
-        .unwrap()
-        .clone()
-        .ok_or_else(|| AppError::new("overlay", "无进行中的截图"))?;
+pub fn overlay_shot(window: WebviewWindow, state: State<'_, AppState>) -> AppResult<String> {
+    overlay_ctx(&state, window.label())
+        .map(|c| c.shot_path)
+        .ok_or_else(|| AppError::new("overlay", "无进行中的截图"))
+}
+
+/// 遮罩几何参数（按调用窗口取本屏信息）。
+#[tauri::command]
+pub fn overlay_info(window: WebviewWindow, state: State<'_, AppState>) -> AppResult<Value> {
+    let ctx =
+        overlay_ctx(&state, window.label()).ok_or_else(|| AppError::new("overlay", "无进行中的截图"))?;
     let d = win::displays().into_iter().nth(ctx.display_index);
     let (w, h) = d.map(|d| (d.w, d.h)).unwrap_or((1920.0, 1080.0));
     Ok(json!({ "di": ctx.display_index, "w": w, "h": h, "scale": ctx.scale }))
@@ -164,16 +216,11 @@ pub async fn overlay_ready(app: AppHandle, label: String) -> AppResult<()> {
 
 #[tauri::command]
 pub async fn capture_cancel(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
-    let ctx = state.overlay.lock().unwrap().take();
-    if let Some(c) = ctx {
+    let ctxs: Vec<OverlayCtx> = std::mem::take(&mut *state.overlay.lock().unwrap());
+    for c in ctxs {
         let _ = std::fs::remove_file(&c.shot_path);
     }
-    let for_win = app.webview_windows();
-    for w in for_win.values() {
-        if w.label().starts_with("capture-") {
-            let _ = w.close();
-        }
-    }
+    close_overlays(&app);
     Ok(())
 }
 
@@ -181,15 +228,27 @@ pub async fn capture_cancel(app: AppHandle, state: State<'_, AppState>) -> AppRe
 pub async fn finish_capture(
     app: AppHandle,
     state: State<'_, AppState>,
+    window: WebviewWindow,
     rect: Value,
 ) -> AppResult<Value> {
-    let ctx = state.overlay.lock().unwrap().take();
-    let Some(ctx) = ctx else {
+    let label = window.label().to_string();
+    let ctxs: Vec<OverlayCtx> = std::mem::take(&mut *state.overlay.lock().unwrap());
+    let Some(ctx) = ctxs
+        .iter()
+        .find(|c| overlay_index(&label) == Some(c.display_index))
+        .cloned()
+    else {
+        // 不是本次流程的窗口：还原上下文，避免误清状态
+        *state.overlay.lock().unwrap() = ctxs;
         return Err(AppError::new("state", "截图上下文丢失，请重试"));
     };
-    if let Some(w) = app.get_webview_window(&format!("capture-{}", ctx.display_index)) {
-        let _ = w.close();
+    // 其余屏的冻结图用完即删
+    for c in &ctxs {
+        if c.display_index != ctx.display_index {
+            let _ = std::fs::remove_file(&c.shot_path);
+        }
     }
+    close_overlays(&app);
     let x = rect.get("x").and_then(Value::as_f64).unwrap_or(0.0);
     let y = rect.get("y").and_then(Value::as_f64).unwrap_or(0.0);
     let w = rect.get("w").and_then(Value::as_f64).unwrap_or(0.0);
@@ -380,9 +439,8 @@ pub async fn save_word(
         let conn = state.db.0.lock().unwrap();
         vocab::add_word(&conn, &word, &lemma, &entry, &screenshot, &context)?
     };
-    if fresh {
-        let _ = app.emit("word-added", json!({ "word": word }));
-    }
+    // 首次收录或合并已有词都通知主窗口刷新各页数据
+    let _ = app.emit("word-added", json!({ "word": word, "fresh": fresh }));
     state.sched_wake.notify_one();
     Ok(json!({ "id": id, "fresh": fresh }))
 }
@@ -427,7 +485,7 @@ pub async fn batch_save(
             fresh_count += 1;
         }
     }
-    if fresh_count > 0 {
+    if !items.is_empty() {
         let _ = app.emit("word-added", json!({ "count": fresh_count }));
     }
     state.sched_wake.notify_one();
@@ -519,9 +577,7 @@ pub async fn manual_add(
         let conn = state.db.0.lock().unwrap();
         vocab::add_word(&conn, &lower, &lemma, &entry, "", "")?
     };
-    if fresh {
-        let _ = app.emit("word-added", json!({ "word": lower }));
-    }
+    let _ = app.emit("word-added", json!({ "word": lower, "fresh": fresh }));
     state.sched_wake.notify_one();
     Ok(json!({ "id": id, "fresh": fresh }))
 }
@@ -707,6 +763,16 @@ pub fn close_window(w: WebviewWindow) {
 
 #[tauri::command]
 pub fn show_main(app: AppHandle) {
+    win::show_main(&app);
+}
+
+/// 主窗口首帧已绘制：显示主窗口（--hidden 后台启动时保持隐藏）。
+#[tauri::command]
+pub fn main_ready(app: AppHandle) {
+    use std::sync::atomic::Ordering;
+    if app.state::<AppState>().launch_hidden.load(Ordering::SeqCst) {
+        return;
+    }
     win::show_main(&app);
 }
 

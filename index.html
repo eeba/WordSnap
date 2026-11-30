@@ -4,6 +4,21 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>WordSnap</title>
+    <style>
+      /* 首帧兜底背景：CSS/JS 就绪前与系统主题一致，避免黑/白闪 */
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        background: #f6f6f8;
+      }
+      @media (prefers-color-scheme: dark) {
+        html,
+        body {
+          background: #17171a;
+        }
+      }
+    </style>
   </head>
   <body>
     <div id="app"></div>

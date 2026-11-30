@@ -185,6 +185,7 @@ export const api = {
   cardReady: () => invoke<void>("card_ready"),
   cardConsume: () => invoke<CardData | null>("card_consume"),
   closeWindow: () => invoke<void>("close_window"),
+  mainReady: () => invoke<void>("main_ready"),
   showMain: () => invoke<void>("show_main"),
 
   // 调度器 / 杂项

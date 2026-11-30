@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from "vue";
+import { onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { message, open, save } from "@tauri-apps/plugin-dialog";
 import { api, errMsg, type Word, type WordSource } from "../ipc";
 import { toast, refreshDue } from "../store";
@@ -56,7 +57,13 @@ watch(search, () => {
   debounce = window.setTimeout(load, 250);
 });
 watch([status, sort, desc], load);
+let unlisten: UnlistenFn | undefined;
 onMounted(load);
+// 取词卡片收录后刷新词库列表
+onMounted(async () => {
+  unlisten = await listen("word-added", load);
+});
+onBeforeUnmount(() => unlisten?.());
 
 async function openDetail(w: Word) {
   detail.value = w;
@@ -267,7 +274,7 @@ const convert = convertFileSrc;
       <div class="word-main" style="flex:1" @dblclick.stop="openDetail(w)">
         <div class="w">{{ w.word }}
           <span class="faint" style="font-weight:400;font-size:12px">{{ w.phonetic }}</span>
-          <button class="btn ghost sm" style="padding:0 4px;font-size:11px" @click.stop="speak(w.word)" title="朗读"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg></button>
+          <button class="btn ghost speak-ic" @click.stop="speak(w.word)" title="朗读"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg></button>
         </div>
         <div class="t">{{ firstTrans(w.translation) }}</div>
       </div>
@@ -284,7 +291,7 @@ const convert = convertFileSrc;
         <div class="row" style="margin-bottom:10px">
           <div style="font-size:22px;font-weight:700;letter-spacing:-.02em">{{ detail.word }}</div>
           <span class="faint" style="font-size:14px">{{ detail.phonetic }}</span>
-          <button class="btn ghost sm" @click="speak(detail.word)" title="朗读"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg></button>
+          <button class="btn ghost speak-ic" @click="speak(detail.word)" title="朗读"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg></button>
           <div class="spacer" />
           <span class="badge" :class="'s' + detail.status">{{ ["待学习", "学习中", "已掌握"][detail.status] }}</span>
           <button class="btn sm" @click="editing = !editing">{{ editing ? "取消" : "编辑" }}</button>
@@ -304,7 +311,7 @@ const convert = convertFileSrc;
             <div style="white-space:pre-wrap;user-select:text" class="sub">{{ detail.definition }}</div></div>
           <div class="field" v-if="detail.exampleEn"><label>例句</label>
             <div style="user-select:text">{{ detail.exampleEn }}
-              <button class="btn ghost sm" style="padding:0 5px" @click="speak(detail.exampleEn)" title="朗读"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg></button></div>
+              <button class="btn ghost speak-ic" @click="speak(detail.exampleEn)" title="朗读"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg></button></div>
             <div class="sub" style="font-size:12px;user-select:text">{{ detail.exampleCn }}</div></div>
         </template>
         <template v-else>

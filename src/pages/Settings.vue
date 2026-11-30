@@ -89,7 +89,10 @@ onMounted(() => {
 // ------- 权限 -------
 async function reqScreen() {
   await api.requestScreenCapture();
-  await message("请在「系统设置 → 隐私与安全性 → 屏幕录制」中勾选 WordSnap，然后重启应用生效。", { title: "屏幕录制权限" });
+  await message(
+    "已打开「系统设置 → 隐私与安全性 → 屏幕录制」。请允许 WordSnap；若列表中没有 WordSnap，点列表下方的 + 添加。授权后应用会自动重启生效。",
+    { title: "屏幕录制权限" },
+  );
   setTimeout(async () => (perms.value = await api.checkPermissions()), 1500);
 }
 async function reqAx() {
@@ -176,7 +179,7 @@ function hhmmToMin(v: string): number {
       <div class="setting-row" v-if="!perms.screenCapture">
         <div style="flex:1">
           <div class="s-label">屏幕录制</div>
-          <div class="s-desc">截屏取词必需。授权后需重启 WordSnap。</div>
+          <div class="s-desc">截屏取词必需。授权后应用会自动重启生效。</div>
         </div>
         <button class="btn primary sm" @click="reqScreen">去授权</button>
       </div>

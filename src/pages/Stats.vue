@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref } from "vue";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api, type DayPoint, type HomeStats } from "../ipc";
 import { errMsg } from "../ipc";
 import { toast } from "../store";
@@ -9,8 +10,14 @@ const streak = ref(0);
 const totals = ref<HomeStats | null>(null);
 const days = ref(30);
 const loading = ref(true);
+let unlisten: UnlistenFn | undefined;
 
-onMounted(load);
+onMounted(async () => {
+  await load();
+  // 取词卡片收录后刷新统计
+  unlisten = await listen("word-added", load);
+});
+onBeforeUnmount(() => unlisten?.());
 
 async function load() {
   loading.value = true;

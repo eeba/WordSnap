@@ -2,16 +2,25 @@
 import { onMounted } from "vue";
 import { useRouter } from "vue-router";
 import { store, refreshDue, refreshSettings, toast } from "./store";
+import { api } from "./ipc";
+import { enableWindowDragOn } from "./drag";
 import { listen } from "@tauri-apps/api/event";
 
 const router = useRouter();
 
 onMounted(async () => {
+  // 页面已挂载、样式已应用后再让后端显示主窗口（setup 不再自动显示），避免启动黑屏。
+  // 注意不要用 requestAnimationFrame：隐藏窗口的 rAF 会被 WebKit 节流，可能永不触发。
+  api.mainReady().catch(() => undefined);
+  // 侧栏与顶栏空白区可拖动主窗口（WKWebView 不支持 -webkit-app-region）
+  enableWindowDragOn(".sidebar, .topbar");
   await refreshSettings();
   await refreshDue();
   // 后端推送：新词入库 / 复习进度 → 刷新角标
   listen("word-added", () => refreshDue());
   listen("review-progress", () => refreshDue());
+  // 快捷键 / 托盘触发取词但缺少权限时，后端把主窗口带到前台并推送提示
+  listen<string>("capture-error", (ev) => toast(ev.payload));
   const t = window.setInterval(refreshDue, 60_000);
   window.addEventListener("beforeunload", () => clearInterval(t));
 });

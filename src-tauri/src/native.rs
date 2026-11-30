@@ -4,7 +4,8 @@ use std::os::raw::c_void;
 
 extern "C" {
     fn vs_have_screen_capture() -> bool;
-    fn vs_request_screen_capture();
+    fn vs_request_screen_capture() -> bool;
+    fn vs_code_cdhash() -> *mut c_char;
     fn vs_is_trusted_ax() -> bool;
     fn vs_prompt_trusted_ax();
     fn vs_displays() -> *mut c_char;
@@ -45,8 +46,22 @@ pub fn have_screen_capture() -> bool {
     unsafe { vs_have_screen_capture() }
 }
 
-pub fn request_screen_capture() {
+/// 发起授权请求；已授权时立即返回 true。
+pub fn request_screen_capture() -> bool {
     unsafe { vs_request_screen_capture() }
+}
+
+/// 当前二进制的 cdhash（ad-hoc 签名的 TCC 身份）。
+pub fn code_cdhash() -> String {
+    unsafe {
+        let p = vs_code_cdhash();
+        if p.is_null() {
+            return String::new();
+        }
+        let s = CStr::from_ptr(p).to_string_lossy().into_owned();
+        vs_free(p as *mut c_void);
+        s
+    }
 }
 
 pub fn is_trusted_ax() -> bool {

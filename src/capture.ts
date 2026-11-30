@@ -9,7 +9,7 @@ import { api, errMsg } from "./ipc";
 
 const style = document.createElement("style");
 style.textContent = `
-  html, body, #capture { margin:0; height:100%; overflow:hidden; background:#000; }
+  html, body, #capture { margin:0; height:100%; overflow:hidden; background:transparent; }
   body { cursor: crosshair; user-select:none; }
   .cap-root { position:relative; width:100%; height:100%; }
   .cap-shot { position:absolute; inset:0; width:100%; height:100%; -webkit-user-drag:none; }
@@ -27,6 +27,9 @@ style.textContent = `
   .cap-size {
     position:absolute; background:#5b52e0; color:#fff; font-size:11px; padding:1px 7px;
     border-radius:4px; pointer-events:none; font-variant-numeric:tabular-nums;
+  }
+  .cap-veil {
+    position:absolute; inset:0; background:rgba(0,0,0,.35); pointer-events:none;
   }
 `;
 document.head.appendChild(style);
@@ -55,14 +58,26 @@ const ready = () => {
   }
   try {
     const p = await api.overlayShot();
-    img.style.display = "";
     img.src = convertFileSrc(p);
-    img.addEventListener("load", ready, { once: true });
-    img.addEventListener("error", ready, { once: true });
-    if (img.complete) ready();
+    // 先等图片加载 + 解码完成，并给合成器留一帧把冻结画面绘好，再让后端
+    // 显示窗口。页面背景透明（见上方样式），任何尚未绘好的瞬间都直接透出
+    // 桌面，而不是闪一下黑屏。
+    await new Promise<void>((res) => {
+      img.addEventListener("load", () => res(), { once: true });
+      img.addEventListener("error", () => res(), { once: true });
+      if (img.complete) res();
+    });
+    img.style.display = "";
+    const dec = img.decode?.();
+    if (dec) await dec.catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 32));
   } catch {
-    ready(); // 拿不到图也要显示遮罩（黑屏可取消）
+    // 兜底：拿不到冻结画面时显示半透明黑幕（仍可 Esc 取消）
+    const veil = document.createElement("div");
+    veil.className = "cap-veil";
+    rootEl.prepend(veil);
   }
+  ready();
 })();
 const hint = document.createElement("div");
 hint.className = "cap-hint";

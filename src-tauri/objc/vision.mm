@@ -5,6 +5,7 @@
 #import <Vision/Vision.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <Security/Security.h>
 
 // ---------------- 权限 ----------------
 
@@ -15,9 +16,36 @@ extern "C" bool vs_have_screen_capture(void) {
     return true;
 }
 
-extern "C" void vs_request_screen_capture(void) {
+// 发起系统授权请求；系统已授权时立即返回 true（无需重启）。
+extern "C" bool vs_request_screen_capture(void) {
     if (@available(macOS 10.15, *)) {
-        CGRequestScreenCaptureAccess();
+        return CGRequestScreenCaptureAccess();
+    }
+    return true;
+}
+
+// 当前二进制的 cdhash（十六进制）。ad-hoc 签名的 TCC 身份就是它，
+// 重建后 cdhash 变化 → 旧授权失效，但系统设置里的开关仍是「开」。
+extern "C" char* vs_code_cdhash(void) {
+    @autoreleasepool {
+        SecCodeRef code = NULL;
+        if (SecCodeCopySelf(kSecCSDefaultFlags, &code) != errSecSuccess || !code)
+            return strdup("");
+        CFDictionaryRef info = NULL;
+        OSStatus st = SecCodeCopySigningInformation(code, kSecCSSigningInformation, &info);
+        CFRelease(code);
+        if (st != errSecSuccess || !info) return strdup("");
+        NSString* hex = @"";
+        CFDataRef unique = (CFDataRef)CFDictionaryGetValue(info, kSecCodeInfoUnique);
+        if (unique) {
+            NSMutableString* s = [NSMutableString string];
+            const UInt8* b = CFDataGetBytePtr(unique);
+            CFIndex n = CFDataGetLength(unique);
+            for (CFIndex i = 0; i < n; i++) [s appendFormat:@"%02x", b[i]];
+            hex = s;
+        }
+        CFRelease(info);
+        return strdup(hex.UTF8String);
     }
 }
 
